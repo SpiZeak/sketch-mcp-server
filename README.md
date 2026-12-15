@@ -4,7 +4,7 @@ An MCP server that loads Sketch design files and gives AI tools their structure,
 text and rendered images, for design-to-code workflows.
 
 Version 2 is a Rust rewrite of the original TypeScript server. It keeps the original 17 tool
-names, adds `getDesignTokens`, fixes that server's bugs, and renders real PNGs. It reads both
+names, adds design-token, CSS and component-spec tools, fixes that server's bugs, and renders real PNGs. It reads both
 older files and those of Sketch 2025 and newer (frames, graphics, stacks, variants, colour
 variables); see [Sketch 2025 and newer](#sketch-2025-and-newer). See
 [Migrating from 1.x](#migrating-from-1x) for what changed. The 1.x npm package is no longer
@@ -122,7 +122,9 @@ the HTTP endpoint to untrusted networks.
 | `getSymbolMasters` / `getSymbolInstances` | Paginated; library symbols are included with their variant properties, and instances can be filtered by `symbolID` |
 | `getSymbolMasterBySymbolID` | A master, local or from a library |
 | `getSymbolInstanceStyles` | An instance's style, overrides and its master's style |
-| `getDesignTokens` | Colour variables and shared text and layer styles of the document and its libraries, filtered by type and name |
+| `getDesignTokens` | Colour variables and shared text and layer styles of the document and its libraries, filtered by type and name; as JSON, or as CSS custom properties and classes (`format: "css"`) |
+| `getNodeCss` | CSS for a node and its descendants: stacks as flexbox, sizing, fills, borders, radii, shadows, text, colour variables as `var(--name)` |
+| `getComponentSpec` | A variant set's properties and values, the CSS all variants share, and per variant only what differs |
 | `renderNodeAsBase64` | PNG image (default) or SVG of any frame, artboard, group, symbol, layer, or a whole page |
 
 The server also sends MCP clients a short recommended workflow in its `instructions`.
@@ -160,7 +162,8 @@ Start broad and narrow down, rather than dumping the whole document:
 | Finding specific nodes | `findNodesByName`, `listNodes` with `type` / `nameContains` |
 | Full node details | `getMultipleNodeInfo` |
 | Components | `getSymbolMasters`, `getSymbolInstanceStyles` |
-| Colours and type styles | `getDesignTokens` |
+| Colours and type styles | `getDesignTokens` (`format: "css"` for a stylesheet) |
+| Implementing a screen | `getNodeCss` on the frame, `getComponentSpec` for each component it uses |
 | Visual confirmation | `renderNodeAsBase64` |
 
 ## Rendering

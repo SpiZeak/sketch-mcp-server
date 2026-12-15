@@ -230,6 +230,45 @@ pub(crate) struct DesignTokensParams {
     /// Only tokens whose name contains this text (case-insensitive), e.g. "Brand/".
     #[serde(default)]
     pub name_contains: Option<String>,
+    /// "json" (default) for values, or "css" for colour variables as custom properties on
+    /// :root and text and layer styles as .text-* and .style-* classes.
+    #[serde(default)]
+    pub format: Option<TokenFormat>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TokenFormat {
+    #[default]
+    Json,
+    Css,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NodeCssParams {
+    /// The ID of the node.
+    pub node_id: String,
+    /// Levels of descendants to include (default 2; 0 = the node only).
+    #[serde(default, deserialize_with = "lenient_usize")]
+    pub max_depth: Option<usize>,
+    /// Maximum number of rules (default 200).
+    #[serde(default, deserialize_with = "lenient_usize")]
+    pub max_nodes: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ComponentSpecParams {
+    /// The symbolID of any variant in the set.
+    #[serde(rename = "symbolID", default)]
+    pub symbol_id: Option<String>,
+    /// Or the variant set's name, e.g. "Button".
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Levels of layers inside each variant to compare (default 3).
+    #[serde(default, deserialize_with = "lenient_usize")]
+    pub max_depth: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -549,8 +588,45 @@ impl SketchServer {
         annotations(read_only_hint = true)
     )]
     async fn get_design_tokens(&self, Parameters(p): Parameters<DesignTokensParams>) -> ToolResult {
+        if p.format.unwrap_or_default() == TokenFormat::Css {
+            let doc = self.require_document()?;
+            let css = tokio::task::spawn_blocking(move || analysis::tokens_css(&doc, p.name_contains.as_deref()))
+                .await
+                .map_err(|e| format!("Internal error: {e}"))?;
+            return self.text_response(css);
+        }
         self.query(move |doc| Ok(analysis::design_tokens(doc, p.kind, p.name_contains.as_deref())))
             .await
+    }
+
+    #[tool(
+        name = "getNodeCss",
+        description = "CSS for a node and its descendants: stacks as flexbox, sizing as widths or flex, fills, borders, radii, shadows and text styles, with colour variables as var(--name). Instances are not expanded (see getComponentSpec). A starting point for implementation, not pixel-exact.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_node_css(&self, Parameters(p): Parameters<NodeCssParams>) -> ToolResult {
+        self.query(move |doc| {
+            let idx = analysis::resolve(doc, &p.node_id)?;
+            Ok(analysis::node_css(
+                doc,
+                idx,
+                p.max_depth.unwrap_or(2),
+                p.max_nodes.unwrap_or(200).max(1),
+            ))
+        })
+        .await
+    }
+
+    #[tool(
+        name = "getComponentSpec",
+        description = "A component's variant set as a spec: its properties and values (e.g. Size: Small, Medium), the CSS shared by every variant, and per variant only the CSS that differs, by layer path. Give the symbolID of any variant, or the set's name.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_component_spec(&self, Parameters(p): Parameters<ComponentSpecParams>) -> ToolResult {
+        self.query(move |doc| {
+            analysis::component_spec(doc, p.symbol_id.as_deref(), p.name.as_deref(), p.max_depth.unwrap_or(3))
+        })
+        .await
     }
 
     #[tool(
@@ -665,7 +741,7 @@ impl SketchServer {
 #[tool_handler(
     router = self.tool_router,
     name = "sketch-mcp-server",
-    instructions = "Reads Sketch design files. Workflow: 1) loadSketchByPath. 2) getNodesSummary or listPages for an overview. 3) getDocumentStructure / getPageStructure (keep maxDepth small) or findNodesByName to locate layers. 4) getNodeInfo / getMultipleNodeInfo for exact styles, text and geometry. 5) renderNodeAsBase64 to see a frame or component. getDesignTokens lists colour variables and shared styles. In Sketch 2025+ files screens are frames (type group, kind frame), and listNodes accepts kinds such as frame or graphic as its type. Positions are relative to the parent layer; getNodePosition also gives page coordinates."
+    instructions = "Reads Sketch design files. Workflow: 1) loadSketchByPath. 2) getNodesSummary or listPages for an overview. 3) getDocumentStructure / getPageStructure (keep maxDepth small) or findNodesByName to locate layers. 4) getNodeInfo / getMultipleNodeInfo for exact styles, text and geometry. 5) renderNodeAsBase64 to see a frame or component. getDesignTokens lists colour variables and shared styles (format css for a stylesheet); getNodeCss and getComponentSpec give CSS for screens and components. In Sketch 2025+ files screens are frames (type group, kind frame), and listNodes accepts kinds such as frame or graphic as its type. Positions are relative to the parent layer; getNodePosition also gives page coordinates."
 )]
 impl ServerHandler for SketchServer {}
 

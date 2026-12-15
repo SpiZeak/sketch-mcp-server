@@ -103,13 +103,15 @@ async fn full_workflow_with_rmcp_client() {
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
     names.sort();
-    assert_eq!(names.len(), 18, "{names:?}");
+    assert_eq!(names.len(), 20, "{names:?}");
     for expected in [
         "loadSketchByPath",
         "getNodeInfo",
         "renderNodeAsBase64",
         "getSymbolInstanceStyles",
         "getDesignTokens",
+        "getNodeCss",
+        "getComponentSpec",
     ] {
         assert!(names.iter().any(|n| n == expected), "missing {expected}");
     }

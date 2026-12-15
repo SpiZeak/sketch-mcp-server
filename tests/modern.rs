@@ -205,3 +205,78 @@ fn renders_frames_instances_tints_and_side_borders() {
     .unwrap();
     assert_eq!(png.png.map(|p| (p.width, p.height)), Some((375, 132)));
 }
+
+#[test]
+fn node_css_maps_stacks_tokens_and_borders() {
+    let d = doc();
+    let v = analysis::node_css(&d, d.find("F0000000-0000-4000-8000-000000000001").unwrap(), 2, 50);
+    let css = v["css"].as_str().unwrap();
+    assert_eq!(v["rules"], 5, "the frame, its three children and the dot in the icon");
+    assert_eq!(v["truncated"], false);
+    for expected in [
+        ".screen {\n",
+        "  display: flex;\n  flex-direction: column;\n  gap: 8px;\n",
+        "  padding: 16px 16px 16px 16px;\n",
+        "  background-color: var(--surface-default);\n",
+        "  border-bottom: 1px solid #cc3333;\n",
+        "/* layer style: Card/Default (.style-card-default) */",
+        // The title fills the column's width; its colour is a colour variable.
+        ".title {\n  align-self: stretch;\n",
+        "  color: var(--brand-primary);\n",
+        "/* text style: Body/Default (.text-body-default) */",
+        "/* instance of Button (Type=Primary, Size=Medium) */",
+        "/* tint: colour the content with currentColor */",
+    ] {
+        assert!(css.contains(expected), "missing {expected:?} in:\n{css}");
+    }
+    // Only the dot, inside a graphic without a stack, is placed absolutely.
+    assert_eq!(css.matches("position: absolute").count(), 1, "{css}");
+    assert!(
+        css.contains(".dot {\n  position: absolute;\n  left: 0;\n  top: 0;\n"),
+        "{css}"
+    );
+}
+
+#[test]
+fn component_spec_separates_shared_and_differing_css() {
+    let d = doc();
+    let spec = analysis::component_spec(&d, Some("B5000000-0000-4000-8000-000000000002"), None, 3).unwrap();
+    assert_eq!(spec["set"], "Button");
+    assert_eq!(spec["library"], "Fixture DS");
+    assert_eq!(
+        spec["properties"],
+        json!({"Type": ["Primary", "Secondary"], "Size": ["Medium"]})
+    );
+    assert_eq!(spec["variants"].as_array().unwrap().len(), 2);
+    let primary = &spec["variants"][0];
+    assert_eq!(primary["properties"]["Type"], "Primary");
+    assert_eq!(
+        primary["differences"]["(root)"]["background-color"],
+        "var(--brand-primary)"
+    );
+    assert_eq!(primary["differences"]["Label"]["color"], "#ffffff");
+    assert!(
+        spec["variants"][1]["differences"].get("Label").is_none(),
+        "Secondary has no label"
+    );
+    assert!(analysis::component_spec(&d, None, Some("Nope"), 3).is_err());
+    assert!(analysis::component_spec(&d, None, None, 3).is_err());
+}
+
+#[test]
+fn design_tokens_as_css() {
+    let d = doc();
+    let css = analysis::tokens_css(&d, None);
+    assert!(
+        css.starts_with(":root {\n  --brand-primary: #002341;\n  --surface-default: #ffffff;\n}\n"),
+        "{css}"
+    );
+    assert!(css.contains(".text-body-default {\n  font-family: \"Open Sans\";\n  font-size: 14px;\n  color: var(--brand-primary);\n  line-height: 20px;\n}"), "{css}");
+    assert!(
+        css.contains(
+            "/* Card/Default from Fixture DS */\n.style-card-default {\n  background: var(--surface-default);\n}"
+        ),
+        "{css}"
+    );
+    assert!(!analysis::tokens_css(&d, Some("card")).contains(":root"));
+}
