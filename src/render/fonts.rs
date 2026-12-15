@@ -61,6 +61,8 @@ pub(crate) struct FontSet {
     memo: Mutex<HashMap<char, Option<FontKey>>>,
     /// Faces prepared for shaping, by face; `None` when a face cannot be parsed.
     shaping: Mutex<HashMap<fontdb::ID, Option<harfrust::Font>>>,
+    /// The face that best matches (family, weight, italic): a fontdb query scans every face.
+    matches: Mutex<HashMap<(String, u16, bool), Option<fontdb::ID>>>,
 }
 
 impl std::fmt::Debug for FontSet {
@@ -122,6 +124,7 @@ impl FontSet {
             fallback,
             memo: Mutex::new(HashMap::new()),
             shaping: Mutex::new(HashMap::new()),
+            matches: Mutex::new(HashMap::new()),
         }
     }
 
@@ -410,6 +413,19 @@ fn shaped_width(set: &FontSet, id: fontdb::ID, text: &str, size: f64) -> Option<
 }
 
 fn matching_face(set: &FontSet, face: &FontFace) -> Option<fontdb::ID> {
+    let key = (face.family.clone(), face.weight, face.italic);
+    if let Some(id) = set.matches.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+        return *id;
+    }
+    let id = query_face(set, face);
+    set.matches
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key, id);
+    id
+}
+
+fn query_face(set: &FontSet, face: &FontFace) -> Option<fontdb::ID> {
     let families = [fontdb::Family::Name(&face.family)];
     set.db.query(&fontdb::Query {
         families: &families,

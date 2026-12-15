@@ -127,13 +127,22 @@ impl Ctx<'_> {
 
     /// Width of a segment of run `r`, with the run's letter spacing.
     fn run_width(&mut self, info: &TextInfo, text: &str, r: usize) -> f64 {
+        if text.is_empty() {
+            return 0.0;
+        }
         let run = &info.runs[r];
         let text = transform(info, text);
+        let spacing = run.kerning.unwrap_or(0.0) * text.chars().count() as f64;
+        let key = (run.font_name.clone(), run.font_size.to_bits(), text);
+        if let Some(w) = self.text_widths.get(&key) {
+            return w + spacing;
+        }
         let set = self.metric_fonts();
         let face = fonts::resolve_font(Some(&set), &run.font_name);
-        let base = fonts::advance_width(&set, &face, &text, run.font_size)
-            .unwrap_or_else(|| estimate_width(&text, run.font_size));
-        base + run.kerning.unwrap_or(0.0) * text.chars().count() as f64
+        let w = fonts::advance_width(&set, &face, &key.2, run.font_size)
+            .unwrap_or_else(|| estimate_width(&key.2, run.font_size));
+        self.text_widths.insert(key, w);
+        w + spacing
     }
 
     fn wrap_lines(&mut self, info: &TextInfo, width: Option<f64>) -> Vec<Vec<(String, usize)>> {
@@ -271,15 +280,21 @@ pub(super) fn layout_lines(
             continue;
         }
         let (text, r) = &line[0];
+        // Line widths add up word by word: measuring each candidate line from its start
+        // would cost time quadratic in the paragraph's length. Kerning across a space is
+        // negligible.
         let mut current = String::new();
+        let mut current_width = 0.0;
         for token in break_tokens(text) {
-            let candidate = format!("{current}{token}");
+            let candidate_width = current_width + measure(token.trim_end(), *r);
             // Half a pixel of slack: Sketch sizes fixed-width text to its exact width.
-            if !current.is_empty() && measure(candidate.trim_end(), *r) > width + 0.5 {
+            if !current.is_empty() && candidate_width > width + 0.5 {
                 out.push(vec![(current.trim_end().to_string(), *r)]);
                 current = token.trim_start().to_string();
+                current_width = measure(&current, *r);
             } else {
-                current = candidate;
+                current.push_str(token);
+                current_width += measure(token, *r);
             }
         }
         out.push(vec![(current, *r)]);

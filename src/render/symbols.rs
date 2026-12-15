@@ -1,6 +1,6 @@
 //! Symbol instances and their overrides.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use serde_json::Value;
@@ -13,35 +13,53 @@ use crate::sketch::document::{Document, NodeIdx};
 use crate::sketch::raw::Frame;
 use crate::sketch::style::{self, Color, Style};
 
-/// Override values keyed by (layer path relative to the current master, property).
+/// Override values by layer path (layer ids relative to the current master, joined by `/`)
+/// and property.
 #[derive(Debug, Default, Clone)]
-pub(super) struct Overrides(HashMap<(String, String), Value>);
+pub(super) struct Overrides {
+    by_path: HashMap<String, HashMap<String, Value>>,
+    /// The first layer id of every path: the layers whose subtree an override reaches.
+    heads: HashSet<String>,
+}
 
 impl Overrides {
+    fn insert(&mut self, path: String, prop: String, value: Value) {
+        let head = path.split('/').next().unwrap_or(&path);
+        if !self.heads.contains(head) {
+            self.heads.insert(head.to_string());
+        }
+        self.by_path.entry(path).or_default().insert(prop, value);
+    }
+
     pub(super) fn from_instance(doc: &Document, idx: NodeIdx) -> Self {
-        let mut map = HashMap::new();
+        let mut ov = Self::default();
         for o in style::parse_overrides(&doc.node(idx).layer.override_values) {
             if let Some((path, prop)) = o.override_name.rsplit_once('_') {
-                map.insert((path.to_string(), prop.to_string()), o.value);
+                ov.insert(path.to_string(), prop.to_string(), o.value);
             }
         }
-        Self(map)
+        ov
     }
 
     /// Overrides from an outer instance that target the layer `id`'s subtree, re-rooted at
     /// that layer, layered on top of `self`.
     pub(super) fn with_outer(mut self, outer: &Overrides, id: &str) -> Self {
+        if !outer.heads.contains(id) {
+            return self;
+        }
         let prefix = format!("{id}/");
-        for ((path, prop), v) in &outer.0 {
+        for (path, props) in &outer.by_path {
             if let Some(rest) = path.strip_prefix(&prefix) {
-                self.0.insert((rest.to_string(), prop.clone()), v.clone());
+                for (prop, v) in props {
+                    self.insert(rest.to_string(), prop.clone(), v.clone());
+                }
             }
         }
         self
     }
 
     pub(super) fn get(&self, id: &str, prop: &str) -> Option<&Value> {
-        self.0.get(&(id.to_string(), prop.to_string()))
+        self.by_path.get(id)?.get(prop)
     }
 
     /// A 0/1 or boolean override such as `isVisible`.
@@ -65,16 +83,20 @@ impl Overrides {
     }
 
     /// Overrides of the layer `id` itself, as `(property, value)`.
-    pub(super) fn of_layer<'a>(&'a self, id: &'a str) -> impl Iterator<Item = (&'a str, &'a Value)> + 'a {
-        self.0
-            .iter()
-            .filter(move |((path, _), _)| path == id)
-            .map(|((_, prop), v)| (prop.as_str(), v))
+    pub(super) fn of_layer<'a>(&'a self, id: &str) -> impl Iterator<Item = (&'a str, &'a Value)> + 'a {
+        self.by_path
+            .get(id)
+            .into_iter()
+            .flat_map(|props| props.iter().map(|(p, v)| (p.as_str(), v)))
     }
 
     /// Whether any override targets the layer `id` or a layer inside a symbol nested there.
     pub(super) fn targets(&self, id: &str) -> bool {
-        self.0.keys().any(|(path, _)| path.split('/').next() == Some(id))
+        self.heads.contains(id)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.by_path.is_empty()
     }
 }
 
@@ -183,12 +205,20 @@ impl Ctx<'_> {
 /// or master. Any solid fill on an instance is a tint.
 pub(super) fn own_tint(doc: &Document, idx: NodeIdx) -> Option<(Color, f64)> {
     let node = doc.node(idx);
+    if node.layer.style.is_none() || !matches!(node.class(), "group" | "symbolMaster" | "symbolInstance") {
+        return None;
+    }
+    tint_in(doc, idx, &analysis::node_style(doc, idx))
+}
+
+/// [`own_tint`] from an already parsed style of the layer `idx`.
+pub(super) fn tint_in(doc: &Document, idx: NodeIdx, style: &Style) -> Option<(Color, f64)> {
+    let node = doc.node(idx);
     let class = node.class();
     if !matches!(class, "group" | "symbolMaster" | "symbolInstance") {
         return None;
     }
     let legacy = class == "symbolInstance" || node.layer.group_behavior.is_none();
-    let style = analysis::node_style(doc, idx);
     style
         .enabled_fills()
         .find(|f| f.fill_type == 0 && (f.is_tint() || (legacy && f.layering_type.is_none())))

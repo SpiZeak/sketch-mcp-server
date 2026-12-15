@@ -101,6 +101,7 @@ pub fn render(doc: &Document, idx: NodeIdx, opts: &RenderOptions) -> Result<Rend
         assets_failed: false,
         fonts: fonts.clone(),
         measure_fonts: None,
+        text_widths: HashMap::new(),
         font_cache: HashMap::new(),
         warnings: BTreeSet::new(),
         symbol_depth: 0,
@@ -321,6 +322,8 @@ struct Ctx<'a> {
     fonts: Option<Arc<FontSet>>,
     /// Fonts for measuring text when `fonts` is not loaded (SVG output), loaded on demand.
     measure_fonts: Option<Arc<FontSet>>,
+    /// Measured widths by (font, size bits, text), without letter spacing.
+    text_widths: HashMap<(String, u64, String), f64>,
     font_cache: HashMap<String, FontFace>,
     warnings: BTreeSet<String>,
     symbol_depth: usize,
@@ -505,7 +508,7 @@ impl Ctx<'_> {
                 .id_str()
                 .and_then(|id| ov.get_color(id, "fillColor"))
                 .map(|c| (c, 1.0))
-                .or_else(|| symbols::own_tint(doc, idx));
+                .or_else(|| symbols::tint_in(doc, idx, &style));
             if let Some((color, opacity)) = tint {
                 body = self.tinted(&body, color, opacity, local);
             }

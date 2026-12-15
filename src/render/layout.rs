@@ -305,6 +305,9 @@ impl Ctx<'_> {
 
     /// Whether an override reaches the layer or anything inside it.
     fn touched(&self, idx: NodeIdx, ov: &Overrides) -> bool {
+        if ov.is_empty() {
+            return false;
+        }
         let doc = self.doc;
         std::iter::once(idx)
             .chain(doc.descendants(idx))
