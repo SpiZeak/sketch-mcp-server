@@ -1,0 +1,272 @@
+//! Read-only queries over a loaded [`Document`], producing the JSON returned by tools.
+
+mod node;
+mod structure;
+mod summary;
+mod symbols;
+
+use serde_json::{Value, json};
+
+use crate::sketch::document::{Document, NodeIdx};
+
+pub use node::{background_color, corner_radii, multiple_node_info, node_info, node_position, node_style};
+pub use structure::{DocumentStructureOptions, document_structure, page_structure};
+pub use summary::{GroupBy, nodes_summary};
+pub use symbols::{symbol_instance_styles, symbol_instances, symbol_master_by_symbol_id, symbol_masters};
+
+pub type QueryResult = Result<Value, String>;
+
+pub fn not_found(id: &str) -> String {
+    format!("Node not found: {id}. Use findNodesByName or listNodes to discover node IDs.")
+}
+
+pub fn resolve(doc: &Document, id: &str) -> Result<NodeIdx, String> {
+    doc.find(id).ok_or_else(|| not_found(id))
+}
+
+fn id_value(doc: &Document, idx: NodeIdx) -> Value {
+    doc.node(idx).id_str().map_or(Value::Null, |s| json!(s))
+}
+
+fn brief(doc: &Document, idx: NodeIdx) -> Value {
+    let n = doc.node(idx);
+    json!({"id": id_value(doc, idx), "name": n.name(), "type": n.class()})
+}
+
+fn matches(doc: &Document, idx: NodeIdx, kind: Option<&str>, name_lower: Option<&str>) -> bool {
+    let n = doc.node(idx);
+    kind.is_none_or(|k| n.class() == k) && name_lower.is_none_or(|q| n.name().to_lowercase().contains(q))
+}
+
+fn page_json(doc: &Document, page: NodeIdx) -> Value {
+    let n = doc.node(page);
+    json!({"id": id_value(doc, page), "name": n.name(), "layerCount": doc.descendant_count(page)})
+}
+
+pub fn load_summary(doc: &Document) -> Value {
+    let mut v = json!({
+        "document": doc.name,
+        "pages": doc.pages.len(),
+        "layers": doc.layer_count(),
+        "pageList": doc.pages.iter().map(|&p| page_json(doc, p)).collect::<Vec<_>>(),
+    });
+    if !doc.foreign_masters.is_empty() {
+        v["librarySymbols"] = json!(doc.foreign_masters.len());
+    }
+    if doc.duplicate_ids > 0 {
+        v["duplicateIds"] = json!(doc.duplicate_ids);
+    }
+    v
+}
+
+pub fn list_pages(doc: &Document) -> Value {
+    Value::Array(doc.pages.iter().map(|&p| page_json(doc, p)).collect())
+}
+
+pub fn find_nodes_by_name(doc: &Document, name: &str, exact: bool, limit: usize) -> Value {
+    let query = name.to_lowercase();
+    let hits: Vec<NodeIdx> = doc
+        .page_nodes()
+        .filter(|&i| {
+            let n = doc.node(i).name();
+            if exact {
+                n == name
+            } else {
+                n.to_lowercase().contains(&query)
+            }
+        })
+        .collect();
+    let nodes: Vec<Value> = hits
+        .iter()
+        .take(limit)
+        .map(|&i| {
+            let mut v = brief(doc, i);
+            v["path"] = json!(doc.path_string(i));
+            v
+        })
+        .collect();
+    json!({"nodes": nodes, "total": hits.len()})
+}
+
+fn paginate(
+    doc: &Document,
+    candidates: impl Iterator<Item = NodeIdx>,
+    kind: Option<&str>,
+    name_contains: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> (Vec<Value>, usize) {
+    let name_lower = name_contains.map(str::to_lowercase);
+    let mut total = 0;
+    let mut out = Vec::new();
+    for idx in candidates {
+        if !matches(doc, idx, kind, name_lower.as_deref()) {
+            continue;
+        }
+        if total >= offset && out.len() < limit {
+            out.push(brief(doc, idx));
+        }
+        total += 1;
+    }
+    (out, total)
+}
+
+pub fn list_nodes(
+    doc: &Document,
+    kind: Option<&str>,
+    name_contains: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> Value {
+    let (nodes, total) = paginate(doc, doc.page_nodes(), kind, name_contains, limit, offset);
+    json!({"nodes": nodes, "total": total, "limit": limit, "offset": offset})
+}
+
+pub fn list_nodes_by_page(
+    doc: &Document,
+    page: NodeIdx,
+    kind: Option<&str>,
+    name_contains: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> Value {
+    let (nodes, total) = paginate(doc, doc.descendants(page), kind, name_contains, limit, offset);
+    json!({"page": page_json(doc, page), "nodes": nodes, "total": total, "limit": limit, "offset": offset})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sketch::loader::load_config;
+
+    fn doc() -> Document {
+        load_config(&json!({"document": {"name": "T", "pages": [
+            {"_class": "page", "do_objectID": "P1", "name": "Home", "layers": [
+                {"_class": "artboard", "do_objectID": "A1", "name": "Screen", "frame": {"x": 0, "y": 0, "width": 375, "height": 800}, "layers": [
+                    {"_class": "text", "do_objectID": "T1", "name": "Title", "frame": {"x": 10, "y": 20, "width": 100, "height": 20}},
+                    {"_class": "rectangle", "do_objectID": "R1", "name": "Button", "fixedRadius": 8, "frame": {"x": 10, "y": 60, "width": 100, "height": 40}},
+                    {"_class": "rectangle", "do_objectID": "R2", "name": "Button", "frame": {"x": 10, "y": 110, "width": 100, "height": 40}},
+                    {"_class": "symbolInstance", "do_objectID": "I1", "name": "Icon", "symbolID": "S1",
+                     "overrideValues": [{"overrideName": "X_stringValue", "value": "Hi"}]}
+                ]},
+                {"_class": "symbolMaster", "do_objectID": "M1", "name": "Icon master", "symbolID": "S1", "layers": []}
+            ]},
+            {"_class": "page", "do_objectID": "P2", "name": "Other", "layers": [
+                {"_class": "rectangle", "do_objectID": "R3", "name": "Card"}
+            ]}
+        ]}}))
+        .unwrap()
+    }
+
+    #[test]
+    fn list_nodes_filters_and_paginates_with_real_totals() {
+        let d = doc();
+        let v = list_nodes(&d, Some("rectangle"), None, 1, 1);
+        assert_eq!(v["total"], 3);
+        assert_eq!(v["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(v["nodes"][0]["id"], "R2");
+        let v = list_nodes(&d, None, Some("BUTT"), 50, 0);
+        assert_eq!(v["total"], 2);
+    }
+
+    #[test]
+    fn list_nodes_by_page_counts_all_matches() {
+        let d = doc();
+        let v = list_nodes_by_page(&d, d.find("P1").unwrap(), Some("rectangle"), None, 1, 0);
+        assert_eq!(v["total"], 2);
+        assert_eq!(v["page"]["layerCount"], 6);
+    }
+
+    #[test]
+    fn find_by_name_is_case_insensitive_substring_unless_exact() {
+        let d = doc();
+        assert_eq!(find_nodes_by_name(&d, "butt", false, 10)["total"], 2);
+        assert_eq!(find_nodes_by_name(&d, "butt", true, 10)["total"], 0);
+        let v = find_nodes_by_name(&d, "Title", true, 10);
+        assert_eq!(v["nodes"][0]["path"], "Screen / Title");
+    }
+
+    #[test]
+    fn page_structure_reports_child_count_at_depth_limit() {
+        let d = doc();
+        let v = page_structure(&d, d.find("P1").unwrap(), false, 1);
+        let artboard = &v["children"][0];
+        assert!(artboard.get("children").is_none());
+        assert_eq!(artboard["childCount"], 4);
+        let v = page_structure(&d, d.find("P1").unwrap(), false, 0);
+        assert_eq!(v["childCount"], 2);
+    }
+
+    #[test]
+    fn document_structure_budget_reports_real_totals() {
+        let d = doc();
+        let opts = DocumentStructureOptions {
+            max_nodes_per_page: 3,
+            max_depth: 3,
+            ..Default::default()
+        };
+        let v = document_structure(&d, &opts);
+        let page = &v["pages"][0];
+        assert_eq!(page["truncated"], true);
+        assert_eq!(page["nodesReturned"], 3);
+        assert_eq!(page["nodesWithinMaxDepth"], 6);
+        // Breadth first: both top-level layers are present.
+        assert_eq!(page["children"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn document_structure_field_filters_and_grouping() {
+        let d = doc();
+        let opts = DocumentStructureOptions {
+            max_nodes_per_page: 200,
+            max_depth: 3,
+            fields: Some(vec!["name".into(), "children".into()]),
+            group_similar: true,
+            ..Default::default()
+        };
+        let v = document_structure(&d, &opts);
+        let screen = &v["pages"][0]["children"][0];
+        assert!(screen.get("id").is_none());
+        let kids = screen["children"].as_array().unwrap();
+        assert_eq!(kids.len(), 3, "the two identical Buttons collapse");
+        assert_eq!(kids[1]["count"], 2);
+    }
+
+    #[test]
+    fn node_info_includes_shape_symbol_and_parent() {
+        let d = doc();
+        let r1 = node_info(&d, d.find("R1").unwrap());
+        assert_eq!(r1["shape"]["cornerRadius"], 8.0);
+        assert_eq!(r1["parentId"], "A1");
+        let i1 = node_info(&d, d.find("I1").unwrap());
+        assert_eq!(i1["symbol"]["master"]["id"], "M1");
+        assert_eq!(i1["symbol"]["overrides"][0]["value"], "Hi");
+    }
+
+    #[test]
+    fn symbol_tools() {
+        let d = doc();
+        assert_eq!(symbol_masters(&d, 10, 0)["total"], 1);
+        assert_eq!(symbol_instances(&d, Some("S1"), 10, 0)["total"], 1);
+        assert_eq!(symbol_instances(&d, Some("nope"), 10, 0)["total"], 0);
+        assert!(symbol_master_by_symbol_id(&d, "S1").is_ok());
+        assert!(symbol_instance_styles(&d, d.find("R1").unwrap()).is_err());
+        let s = symbol_instance_styles(&d, d.find("I1").unwrap()).unwrap();
+        assert_eq!(s["master"]["id"], "M1");
+    }
+
+    #[test]
+    fn nodes_summary_groups_and_stats() {
+        let d = doc();
+        let v = nodes_summary(&d, None, GroupBy::Type, true, 1);
+        assert_eq!(v["totalNodes"], 7);
+        assert_eq!(v["groups"]["rectangle"]["count"], 3);
+        assert_eq!(v["groups"]["rectangle"]["samples"].as_array().unwrap().len(), 1);
+        assert_eq!(v["groups"]["rectangle"]["pages"], json!(["P1", "P2"]));
+        assert_eq!(v["statistics"]["largestGroup"]["key"], "rectangle");
+        assert_eq!(v["statistics"]["largestGroup"]["percentage"], 42.9);
+        let v = nodes_summary(&d, d.find("P2"), GroupBy::Size, false, 5);
+        assert_eq!(v["totalNodes"], 1);
+        assert!(v.get("statistics").is_none());
+    }
+}
