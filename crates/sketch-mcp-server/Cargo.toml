@@ -1,0 +1,28 @@
+[package]
+name = "sketch-mcp-server"
+version = "2.0.0"
+edition = "2024"
+description = "MCP server that loads Sketch design files and exposes their structure, styles and rendered images to AI tools"
+license = "MIT"
+repository = "https://github.com/SpiZeak/sketch-mcp-server"
+keywords = ["sketch", "mcp", "design-to-code"]
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8"
+base64 = "0.23.1"
+resvg = "0.51"
+# chrono is left out of the defaults because of RUSTSEC-2026-0543.
+rmcp = { version = "3.14", default-features = false, features = ["macros", "server", "transport-io", "transport-streamable-http-server"] }
+schemars = "1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+skrifa = "0.50"
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "io-std", "signal", "net"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+rmcp = { version = "3.14", default-features = false, features = ["client", "transport-child-process"] }
+tokio = { version = "1.54.2", features = ["full"] }

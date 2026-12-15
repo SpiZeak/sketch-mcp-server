@@ -1,0 +1,340 @@
+//! Font selection for rasterising: system fonts plus fonts embedded in the document, with a
+//! bounded fallback search.
+//!
+//! usvg's default resolver looks for a fallback face by scanning every installed font for
+//! each missing character, which takes about a second per text-heavy artboard on machines
+//! with thousands of fonts. Here the fallback only considers a short list of likely faces,
+//! and the result per character is memoised.
+
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use resvg::usvg::{self, FontKey, fontdb};
+
+use crate::sketch::document::Document;
+use crate::sketch::loader::AssetReader;
+
+/// Preferred fallback families, most useful first: CJK (common in Sketch files), general
+/// sans, then emoji and symbols.
+const CJK_FAMILIES: &[&str] = &[
+    "PingFang SC",
+    "Noto Sans CJK SC",
+    "Noto Sans SC",
+    "Source Han Sans SC",
+    "Source Han Sans CN",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    "WenQuanYi Micro Hei",
+    "WenQuanYi Zen Hei",
+    "Noto Sans CJK JP",
+    "Noto Sans CJK KR",
+    "Noto Sans CJK TC",
+];
+const SANS_FAMILIES: &[&str] = &[
+    "Helvetica",
+    "Arial",
+    "Liberation Sans",
+    "DejaVu Sans",
+    "Noto Sans",
+    "Inter",
+];
+const SYMBOL_FAMILIES: &[&str] = &[
+    "Noto Color Emoji",
+    "Apple Color Emoji",
+    "Segoe UI Emoji",
+    "Twemoji",
+    "Noto Sans Symbols",
+    "Noto Sans Symbols2",
+    "Segoe UI Symbol",
+    "DejaVu Sans",
+];
+
+pub struct FontSet {
+    pub db: Arc<fontdb::Database>,
+    /// PostScript name → index in `db.faces()` (which is also the usvg font key).
+    by_ps_name: HashMap<String, usize>,
+    /// Lower-cased family name → family name as installed.
+    families: HashMap<String, String>,
+    /// An installed family that covers Chinese/Japanese/Korean, if any.
+    pub cjk_family: Option<String>,
+    fallback: Vec<(FontKey, fontdb::ID)>,
+    memo: Mutex<HashMap<char, Option<FontKey>>>,
+}
+
+impl std::fmt::Debug for FontSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontSet")
+            .field("faces", &self.db.len())
+            .field("cjk_family", &self.cjk_family)
+            .finish()
+    }
+}
+
+impl FontSet {
+    fn new(db: fontdb::Database) -> Self {
+        let mut by_ps_name = HashMap::new();
+        let mut families = HashMap::new();
+        for (i, face) in db.faces().enumerate() {
+            by_ps_name.entry(face.post_script_name.clone()).or_insert(i);
+            for (name, _) in &face.families {
+                families.entry(name.to_lowercase()).or_insert_with(|| name.clone());
+            }
+        }
+        let installed = |wanted: &[&str]| -> Vec<String> {
+            wanted
+                .iter()
+                .filter_map(|w| families.get(&w.to_lowercase()).cloned())
+                .collect()
+        };
+        let cjk = installed(CJK_FAMILIES);
+        let sans = installed(SANS_FAMILIES);
+        let mut db = db;
+        if let Some(s) = sans.first() {
+            db.set_sans_serif_family(s.clone());
+        }
+
+        // One regular face per preferred family, after any embedded fonts.
+        let mut fallback = Vec::new();
+        for (i, face) in db.faces().enumerate() {
+            if matches!(face.source, fontdb::Source::Binary(_)) {
+                fallback.push((FontKey(i as u64), face.id));
+            }
+        }
+        for family in cjk.iter().chain(&sans).chain(&installed(SYMBOL_FAMILIES)) {
+            let best = db
+                .faces()
+                .enumerate()
+                .filter(|(_, f)| f.families.iter().any(|(n, _)| n == family))
+                .min_by_key(|(_, f)| (f.style != fontdb::Style::Normal, f.weight.0.abs_diff(400)));
+            if let Some((i, f)) = best
+                && !fallback.iter().any(|(_, id)| *id == f.id)
+            {
+                fallback.push((FontKey(i as u64), f.id));
+            }
+        }
+        Self {
+            db: Arc::new(db),
+            by_ps_name,
+            families,
+            cjk_family: cjk.first().cloned(),
+            fallback,
+            memo: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn has_family(&self, name: &str) -> Option<&String> {
+        self.families.get(&name.to_lowercase())
+    }
+}
+
+static SYSTEM_FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    tracing::debug!("loaded {} system font faces", db.len());
+    Arc::new(db)
+});
+
+static SYSTEM_SET: LazyLock<Arc<FontSet>> = LazyLock::new(|| Arc::new(FontSet::new((**SYSTEM_FONTS).clone())));
+
+/// System fonts plus the fonts embedded in the document, built on first use.
+pub fn document_fonts(doc: &Document) -> Arc<FontSet> {
+    doc.fonts
+        .get_or_init(|| {
+            if doc.font_refs.is_empty() {
+                return SYSTEM_SET.clone();
+            }
+            let mut db = (**SYSTEM_FONTS).clone();
+            match AssetReader::open(&doc.source) {
+                Ok(mut reader) => {
+                    for r in &doc.font_refs {
+                        match reader.read(r) {
+                            Ok(Some(bytes)) => db.load_font_data(bytes),
+                            Ok(None) => tracing::debug!("embedded font {r} missing"),
+                            Err(e) => tracing::warn!("failed to read embedded font {r}: {e:#}"),
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!("cannot read embedded fonts: {e:#}"),
+            }
+            Arc::new(FontSet::new(db))
+        })
+        .clone()
+}
+
+fn has_char(db: &fontdb::Database, id: fontdb::ID, c: char) -> bool {
+    db.with_face_data(id, |data, index| {
+        let font = skrifa::FontRef::from_index(data, index).ok()?;
+        skrifa::charmap::Charmap::new(&font).map(c)
+    })
+    .flatten()
+    .is_some()
+}
+
+/// usvg font resolver: normal selection from the database, bounded fallback.
+pub struct Resolver {
+    inner: usvg::FontdbResolver,
+    set: Arc<FontSet>,
+}
+
+impl Resolver {
+    pub fn new(set: Arc<FontSet>) -> Self {
+        let db = set.db.clone();
+        Self {
+            inner: usvg::FontdbResolver::new(move || db),
+            set,
+        }
+    }
+}
+
+impl usvg::FontResolver for Resolver {
+    fn select_font(&self, font: &usvg::Font) -> Option<FontKey> {
+        self.inner.select_font(font)
+    }
+
+    fn select_fallback(&self, c: char, _font: &usvg::Font, used: &[FontKey]) -> Option<FontKey> {
+        let cached = self.set.memo.lock().unwrap_or_else(|e| e.into_inner()).get(&c).copied();
+        match cached {
+            Some(None) => return None,
+            Some(Some(key)) if !used.contains(&key) => return Some(key),
+            _ => {}
+        }
+        let found = self
+            .set
+            .fallback
+            .iter()
+            .find(|(key, id)| !used.contains(key) && has_char(&self.set.db, *id, c))
+            .map(|(key, _)| *key);
+        self.set.memo.lock().unwrap_or_else(|e| e.into_inner()).insert(c, found);
+        found
+    }
+
+    fn load(&self, key: FontKey) -> Option<usvg::FontData> {
+        self.inner.load(key)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FontFace {
+    pub family: String,
+    pub weight: u16,
+    pub italic: bool,
+    /// Whether the requested font itself is available.
+    pub exact: bool,
+}
+
+pub fn weight_from_name(name: &str) -> u16 {
+    let lower = name.to_lowercase();
+    let suffix = lower.rsplit(['-', ' ']).next().unwrap_or(&lower);
+    const WEIGHTS: &[(&str, u16)] = &[
+        ("extralight", 200),
+        ("ultralight", 200),
+        ("semibold", 600),
+        ("demibold", 600),
+        ("extrabold", 800),
+        ("ultrabold", 800),
+        ("hairline", 100),
+        ("thin", 100),
+        ("light", 300),
+        ("medium", 500),
+        ("bold", 700),
+        ("heavy", 800),
+        ("black", 900),
+    ];
+    WEIGHTS
+        .iter()
+        .find(|(k, _)| suffix.contains(k))
+        .map_or(400, |(_, w)| *w)
+}
+
+/// Family names a PostScript base name may correspond to: `HelveticaNeue` →
+/// `Helvetica Neue`, `PingFangSC` → `PingFang SC` / `Ping Fang SC`, `SFProText` → `SF Pro Text`.
+pub fn family_candidates(base: &str) -> Vec<String> {
+    let chars: Vec<char> = base.chars().collect();
+    let mut split = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|p| chars[p]);
+        let next = chars.get(i + 1).copied();
+        let boundary = c.is_uppercase()
+            && prev.is_some_and(|p| p.is_lowercase() || (p.is_uppercase() && next.is_some_and(char::is_lowercase)));
+        if boundary {
+            split.push(' ');
+        }
+        split.push(c);
+    }
+    let trailing = chars.iter().rev().take_while(|c| c.is_uppercase()).count();
+    let mut out = vec![base.to_string(), split];
+    if trailing > 0 && trailing < chars.len() && chars[chars.len() - trailing - 1].is_lowercase() {
+        let cut = chars.len() - trailing;
+        out.push(format!(
+            "{} {}",
+            chars[..cut].iter().collect::<String>(),
+            chars[cut..].iter().collect::<String>()
+        ));
+    }
+    out.dedup();
+    out
+}
+
+/// Maps a PostScript font name (what Sketch stores) to a family, weight and style.
+pub fn resolve_font(fonts: Option<&FontSet>, ps_name: &str) -> FontFace {
+    let lower = ps_name.to_lowercase();
+    let italic = lower.contains("italic") || lower.contains("oblique");
+    let base = ps_name.split('-').next().unwrap_or(ps_name);
+    if let Some(set) = fonts {
+        if let Some(face) = set.by_ps_name.get(ps_name).and_then(|&i| set.db.faces().nth(i))
+            && let Some((family, _)) = face.families.first()
+        {
+            return FontFace {
+                family: family.clone(),
+                weight: face.weight.0,
+                italic: face.style != fontdb::Style::Normal,
+                exact: true,
+            };
+        }
+        for candidate in family_candidates(base) {
+            if let Some(family) = set.has_family(&candidate) {
+                return FontFace {
+                    family: family.clone(),
+                    weight: weight_from_name(ps_name),
+                    italic,
+                    exact: true,
+                };
+            }
+        }
+    }
+    FontFace {
+        family: base.to_string(),
+        weight: weight_from_name(ps_name),
+        italic,
+        exact: false,
+    }
+}
+
+pub fn has_cjk(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(c as u32,
+            0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn family_name_candidates() {
+        assert!(family_candidates("HelveticaNeue").iter().any(|c| c == "Helvetica Neue"));
+        assert!(family_candidates("PingFangSC").iter().any(|c| c == "PingFang SC"));
+        assert!(family_candidates("SFProText").iter().any(|c| c == "SF Pro Text"));
+        assert_eq!(family_candidates("Arial"), vec!["Arial".to_string()]);
+    }
+
+    #[test]
+    fn weights_and_scripts() {
+        assert_eq!(weight_from_name("PingFangSC-Semibold"), 600);
+        assert_eq!(weight_from_name("Inter-ExtraLight"), 200);
+        assert_eq!(weight_from_name("Helvetica"), 400);
+        assert!(has_cjk("声纹 abc"));
+        assert!(!has_cjk("plain"));
+    }
+}

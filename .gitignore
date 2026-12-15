@@ -29,3 +29,6 @@ src/**/*.js
 example/dist
 example/deploy
 uploads
+
+# Rust
+/target
