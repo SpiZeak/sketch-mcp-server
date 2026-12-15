@@ -3,6 +3,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use base64::Engine;
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::TokioChildProcess;
@@ -150,7 +151,6 @@ async fn full_workflow_with_rmcp_client() {
     assert_ne!(image.is_error, Some(true));
     let img = image.content[0].as_image().expect("image content");
     assert_eq!(img.mime_type, "image/png");
-    use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(&img.data).unwrap();
     assert!(bytes.starts_with(b"\x89PNG"));
     let meta = text(&image, 1);

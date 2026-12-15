@@ -506,7 +506,7 @@ impl Ctx<'_> {
         if class == "rectangle" {
             let radii = match analysis::corner_radii(doc, idx) {
                 Some(r) if r.len() == 4 => [r[0], r[1], r[2], r[3]],
-                Some(r) => [r.iter().cloned().fold(0.0, f64::max); 4],
+                Some(r) => [r.iter().copied().fold(0.0, f64::max); 4],
                 None => [0.0; 4],
             };
             return (geometry::rect_path(f, radii), true);

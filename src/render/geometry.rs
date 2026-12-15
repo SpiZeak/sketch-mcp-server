@@ -11,7 +11,7 @@ pub(super) fn n(v: f64) -> String {
     if !v.is_finite() {
         return "0".into();
     }
-    let s = format!("{:.3}", v);
+    let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.to_string() }
 }

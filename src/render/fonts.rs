@@ -7,7 +7,7 @@
 //! and the result per character is memoised.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use resvg::usvg::{self, FontKey, fontdb};
 
@@ -192,7 +192,13 @@ impl usvg::FontResolver for Resolver {
     }
 
     fn select_fallback(&self, c: char, _font: &usvg::Font, used: &[FontKey]) -> Option<FontKey> {
-        let cached = self.set.memo.lock().unwrap_or_else(|e| e.into_inner()).get(&c).copied();
+        let cached = self
+            .set
+            .memo
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&c)
+            .copied();
         match cached {
             Some(None) => return None,
             Some(Some(key)) if !used.contains(&key) => return Some(key),
@@ -214,7 +220,11 @@ impl usvg::FontResolver for Resolver {
         // `used` differs per text span, so only an answer it did not shape is valid for
         // later calls; the memo is shared by every render using this font set.
         if !constrained {
-            self.set.memo.lock().unwrap_or_else(|e| e.into_inner()).insert(c, found);
+            self.set
+                .memo
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(c, found);
         }
         found
     }
@@ -234,8 +244,6 @@ pub(crate) struct FontFace {
 }
 
 pub(crate) fn weight_from_name(name: &str) -> u16 {
-    let lower = name.to_lowercase();
-    let suffix = lower.rsplit(['-', ' ']).next().unwrap_or(&lower);
     const WEIGHTS: &[(&str, u16)] = &[
         ("extralight", 200),
         ("ultralight", 200),
@@ -251,6 +259,8 @@ pub(crate) fn weight_from_name(name: &str) -> u16 {
         ("heavy", 800),
         ("black", 900),
     ];
+    let lower = name.to_lowercase();
+    let suffix = lower.rsplit(['-', ' ']).next().unwrap_or(&lower);
     WEIGHTS
         .iter()
         .find(|(k, _)| suffix.contains(k))

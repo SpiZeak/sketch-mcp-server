@@ -32,7 +32,7 @@ fn shape_json(doc: &Document, idx: NodeIdx) -> Value {
             v.insert("cornerRadius".into(), json!(r[0]));
         }
         Some(r) => {
-            v.insert("cornerRadius".into(), json!(r.iter().cloned().fold(0.0, f64::max)));
+            v.insert("cornerRadius".into(), json!(r.iter().copied().fold(0.0, f64::max)));
             v.insert("cornerRadii".into(), json!(r));
         }
         None => {

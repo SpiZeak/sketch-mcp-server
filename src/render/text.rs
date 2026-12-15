@@ -25,7 +25,7 @@ impl Ctx<'_> {
         if info.runs.is_empty() && !info.content.is_empty() {
             info.runs.push(default_run(info.content.len()));
         }
-        let wraps = matches!(node.layer.text_behaviour, Some(1) | Some(2));
+        let wraps = matches!(node.layer.text_behaviour, Some(1 | 2));
         let lines = layout_lines(&info, wraps, f.width);
         let (anchor, x) = match info.alignment {
             1 => ("end", f.width),
@@ -60,10 +60,10 @@ impl Ctx<'_> {
                 {
                     families.push(cjk);
                 }
-                let family_list: String = families
-                    .iter()
-                    .map(|f| format!("'{}', ", esc(&f.replace(['\'', '"'], ""))))
-                    .collect();
+                let family_list = families.iter().fold(String::new(), |mut s, f| {
+                    let _ = write!(s, "'{}', ", esc(&f.replace(['\'', '"'], "")));
+                    s
+                });
                 let _ = write!(
                     body,
                     r#"<tspan font-family="{family_list}sans-serif" font-size="{}" fill="{}""#,

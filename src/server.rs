@@ -1,7 +1,7 @@
 //! The MCP server: tool definitions and the loaded-document state.
 
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use base64::Engine;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
@@ -69,7 +69,7 @@ fn lenient_f64<'de, D: Deserializer<'de>>(de: D) -> Result<Option<f64>, D::Error
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NodeIdParams {
-    /// The ID of the node (its do_objectID).
+    /// The ID of the node (its `do_objectID`).
     pub node_id: String,
 }
 
@@ -165,10 +165,10 @@ pub(crate) struct DocumentStructureParams {
     /// listed before deeper ones. Truncated pages report `truncated`, `nodesReturned` and `nodesWithinMaxDepth`.
     #[serde(default, deserialize_with = "lenient_usize")]
     pub max_nodes_per_page: Option<usize>,
-    /// Only keep these fields on each node, e.g. ["id", "name", "type", "children"]. Include "children" to keep the hierarchy.
+    /// Only keep these fields on each node, e.g. `["id", "name", "type", "children"]`. Include `"children"` to keep the hierarchy.
     #[serde(default)]
     pub fields: Option<Vec<String>>,
-    /// Drop these fields from each node, e.g. ["position", "size"].
+    /// Drop these fields from each node, e.g. `["position", "size"]`.
     #[serde(default)]
     pub exclude_fields: Option<Vec<String>>,
     /// Return per-page node counts by type and the top-level layers instead of the hierarchy (default false).
@@ -304,12 +304,12 @@ impl SketchServer {
     }
 
     pub fn document(&self) -> Option<Arc<Document>> {
-        self.document.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.document.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn set_document(&self, doc: Document) -> Arc<Document> {
         let doc = Arc::new(doc);
-        *self.document.write().unwrap_or_else(|e| e.into_inner()) = Some(doc.clone());
+        *self.document.write().unwrap_or_else(PoisonError::into_inner) = Some(doc.clone());
         doc
     }
 
@@ -626,20 +626,17 @@ impl SketchServer {
         .await
         .map_err(|e| format!("Internal error: {e}"))??;
         let meta = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
-        match rendered.png {
-            Some(png) => {
-                let data = base64::engine::general_purpose::STANDARD.encode(&png.data);
-                Ok(CallToolResult::success(vec![
-                    ContentBlock::image(data, "image/png"),
-                    ContentBlock::text(meta),
-                ]))
-            }
-            None => {
-                let svg = self.text_response(rendered.svg)?;
-                let mut content = vec![ContentBlock::text(meta)];
-                content.extend(svg.content);
-                Ok(CallToolResult::success(content))
-            }
+        if let Some(png) = rendered.png {
+            let data = base64::engine::general_purpose::STANDARD.encode(&png.data);
+            Ok(CallToolResult::success(vec![
+                ContentBlock::image(data, "image/png"),
+                ContentBlock::text(meta),
+            ]))
+        } else {
+            let svg = self.text_response(rendered.svg)?;
+            let mut content = vec![ContentBlock::text(meta)];
+            content.extend(svg.content);
+            Ok(CallToolResult::success(content))
         }
     }
 }

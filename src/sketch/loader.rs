@@ -131,7 +131,7 @@ impl Container for ZipContainer {
             .file_names()
             .filter_map(Result::ok)
             .filter(|n| n.starts_with("pages/") && n.ends_with(".json"))
-            .map(|n| n.into_owned())
+            .map(std::borrow::Cow::into_owned)
             .collect())
     }
 }
@@ -162,7 +162,7 @@ impl Container for DirContainer {
         let mut out = Vec::new();
         for entry in entries {
             let name = entry?.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".json") {
+            if has_json_extension(&name) {
                 out.push(format!("pages/{name}"));
             }
         }
@@ -209,7 +209,7 @@ fn load_container(mut c: impl Container, source: Source, name: Option<String>) -
         // References come from the file; never let them point outside `pages/`.
         .filter(|r| r.reference.starts_with("pages/") && is_safe_asset_ref(&r.reference))
         .map(|r| {
-            if r.reference.ends_with(".json") {
+            if has_json_extension(&r.reference) {
                 r.reference.clone()
             } else {
                 format!("{}.json", r.reference)
@@ -262,6 +262,12 @@ fn load_container(mut c: impl Container, source: Source, name: Option<String>) -
 
 /// Asset references come from the file itself, so only allow plain relative paths inside
 /// the document (e.g. `images/<hash>.png`), never `..` or absolute paths.
+fn has_json_extension(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+}
+
 pub fn is_safe_asset_ref(reference: &str) -> bool {
     let p = Path::new(reference);
     !reference.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
@@ -320,6 +326,14 @@ mod tests {
     }
 
     #[test]
+    fn json_extension_ignores_case() {
+        assert!(has_json_extension("pages/abc.json"));
+        assert!(has_json_extension("pages/ABC.JSON"));
+        assert!(!has_json_extension("pages/abc"));
+        assert!(!has_json_extension("pages/json"));
+    }
+
+    #[test]
     fn loads_inline_config_with_legacy_ids() {
         let cfg = serde_json::json!({"document": {"id": "d", "name": "Doc", "pages": [
             {"id": "p1", "name": "One", "layers": [{"id": "l1", "name": "Layer"}]}
@@ -352,7 +366,7 @@ mod tests {
         .unwrap();
         let doc = load_path(&dir).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
-        assert!(doc.pages.is_empty());
+        assert_eq!(doc.pages, [] as [u32; 0]);
         assert!(doc.find("S").is_none());
     }
 

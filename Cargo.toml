@@ -27,6 +27,20 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 rmcp = { version = "3.14", default-features = false, features = ["client", "transport-child-process"] }
 tokio = { version = "1.54.2", features = ["full"] }
 
+# Pedantic lints that caught real issues here; the rest of clippy::pedantic is library-API noise.
+[lints.clippy]
+case_sensitive_file_extension_comparisons = "warn"
+cloned_instead_of_copied = "warn"
+doc_link_with_quotes = "warn"
+doc_markdown = "warn"
+format_collect = "warn"
+items_after_statements = "warn"
+manual_assert = "warn"
+redundant_closure_for_method_calls = "warn"
+single_match_else = "warn"
+uninlined_format_args = "warn"
+unnested_or_patterns = "warn"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

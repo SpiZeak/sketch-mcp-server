@@ -90,13 +90,12 @@ fn collect_groups(doc: &Document, root: NodeIdx, by: GroupBy, max_samples: usize
     for idx in doc.descendants(root) {
         total += 1;
         let key = group_key(doc, idx, by);
-        let pos = match groups.index.get(&key) {
-            Some(&p) => p,
-            None => {
-                groups.index.insert(key.clone(), groups.list.len());
-                groups.list.push((key, Group::default()));
-                groups.list.len() - 1
-            }
+        let pos = if let Some(&p) = groups.index.get(&key) {
+            p
+        } else {
+            groups.index.insert(key.clone(), groups.list.len());
+            groups.list.push((key, Group::default()));
+            groups.list.len() - 1
         };
         let g = &mut groups.list[pos].1;
         g.count += 1;

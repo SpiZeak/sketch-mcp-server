@@ -63,12 +63,11 @@ impl Ctx<'_> {
         opacity: f64,
         f: Frame,
     ) -> (String, f64) {
-        match (fill_type, gradient) {
-            (1, Some(g)) => (format!("url(#{})", self.gradient(g, f)), opacity),
-            _ => {
-                let c = color.unwrap_or_default();
-                (c.hex_rgb(), c.alpha * opacity)
-            }
+        if let (1, Some(g)) = (fill_type, gradient) {
+            (format!("url(#{})", self.gradient(g, f)), opacity)
+        } else {
+            let c = color.unwrap_or_default();
+            (c.hex_rgb(), c.alpha * opacity)
         }
     }
 
