@@ -470,18 +470,10 @@ impl Ctx<'_> {
         let mut body = String::new();
         match class {
             "artboard" | "symbolMaster" => {
-                match analysis::background_color(doc, idx) {
-                    Some(bg) => body.push_str(&solid_rect(local, &bg)),
-                    None if root => body.push_str(&solid_rect(
-                        local,
-                        &Color {
-                            red: 1.0,
-                            green: 1.0,
-                            blue: 1.0,
-                            ..Color::default()
-                        },
-                    )),
-                    None => {}
+                // No background colour means a transparent one, as in Sketch's own export.
+                // PNGs still get an opaque white base in `rasterize`.
+                if let Some(bg) = analysis::background_color(doc, idx) {
+                    body.push_str(&solid_rect(local, &bg));
                 }
                 let mut kids = String::new();
                 self.emit_children(idx, (original.width, original.height), (w, h), ov, &mut kids);

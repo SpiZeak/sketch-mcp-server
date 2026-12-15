@@ -60,6 +60,14 @@ fn artboard_svg_places_children_and_escapes_text() {
     assert!(s.contains(r##"fill="#d9d9d9""##), "image placeholder in SVG mode");
 }
 
+#[test]
+fn masters_without_background_export_transparent() {
+    let d = doc();
+    let s = svg(&d, "M");
+    assert!(!s.contains("<rect"), "no implicit white background: {s}");
+    assert!(s.contains(">Label<"));
+}
+
 fn color(r: f64, g: f64, b: f64) -> serde_json::Value {
     json!({"red": r, "green": g, "blue": b, "alpha": 1})
 }
