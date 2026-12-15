@@ -38,9 +38,9 @@ quarantine; if you download through a browser, run
 Requires a Rust toolchain (edition 2024).
 
 ```bash
-cargo install --git https://github.com/SpiZeak/sketch-mcp-server sketch-mcp-server
+cargo install --git https://github.com/SpiZeak/sketch-mcp-server
 # or, from a checkout:
-cargo install --path crates/sketch-mcp-server
+cargo install --path .
 ```
 
 This puts `sketch-mcp-server` in `~/.cargo/bin`.
@@ -121,8 +121,7 @@ the HTTP endpoint to untrusted networks.
 | `getSymbolInstanceStyles` | An instance's style, overrides and its master's style |
 | `renderNodeAsBase64` | PNG image (default) or SVG of any artboard, group, symbol, layer, or a whole page |
 
-[mcp-prompt.en.txt](./mcp-prompt.en.txt) is a usage guide you can give an AI assistant
-([Chinese version](./mcp-prompt.txt)).
+The server also sends MCP clients a short recommended workflow in its `instructions`.
 
 ## Keeping responses small
 
@@ -217,11 +216,9 @@ cargo fmt --check
 cargo run -- --http 127.0.0.1:3000
 ```
 
-The crate lives in `crates/sketch-mcp-server`.
-
 ### Releasing
 
-1. Set `version` in `crates/sketch-mcp-server/Cargo.toml` and add the entry to `CHANGELOG.md`.
+1. Set `version` in `Cargo.toml` and add the entry to `CHANGELOG.md`.
 2. Commit, then tag and push: `git tag v2.0.1 && git push origin v2.0.1`.
 
 The [release workflow](.github/workflows/release.yml) checks that the tag matches the
