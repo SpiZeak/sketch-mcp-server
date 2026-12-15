@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Run by hand to also test on macOS.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,12 +21,30 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
 
   test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    # Hosted macOS arm64 runners are often unavailable; don't fail the run when one never starts.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked
+
+  # Hosted macOS arm64 runners are often never assigned, which failed the whole run even with
+  # continue-on-error. Pushes and pull requests type-check the macOS targets on Linux instead
+  # (no dependency builds C code, and the release cross-compiles them the same way).
+  macos-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --locked --all-targets --target aarch64-apple-darwin
+      - run: cargo check --locked --all-targets --target x86_64-apple-darwin
+
+  macos-test:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup update stable --no-self-update && rustup default stable

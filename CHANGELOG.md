@@ -1,5 +1,18 @@
 # Changelog
 
+# Unreleased
+
+
+### Bug Fixes
+
+* Layers laid out again inside instances stay within their maximum size, as well as their minimum, also when they fit their content.
+
+
+### Build
+
+* CI type-checks the macOS targets on Linux instead of waiting for a hosted macOS runner, which often never came and failed the run. The macOS tests run when CI is started by hand.
+
+
 # 2.1.1 (2026-12-15)
 
 
