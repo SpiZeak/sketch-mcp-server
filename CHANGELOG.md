@@ -1,5 +1,35 @@
 # Changelog
 
+# 2.1.0 (2026-12-15)
+
+
+### Features
+
+* Sketch 2025 and newer documents are supported: frames, graphics, sections and variant sets, stack layout, sizing, clipping, per-side borders, tints, colour variables and shared styles.
+* `getNodeInfo` reports a layer's kind, stack layout, sizing, minimum and maximum size, clipping, shared style, variant values, tint fills, border sides and the colour variable behind each colour. `listNodes` accepts kinds such as `frame` as its `type`, and `getNodesSummary` counts them.
+* Symbol tools report variant sets and property values. Library variant sets (`foreignVariantSets`) are loaded, so library buttons and icons no longer render as placeholders.
+* New tools: `getDesignTokens` (colour variables and shared text and layer styles, as JSON or CSS), `getNodeCss` (a layer and its descendants as CSS, stacks as flexbox) and `getComponentSpec` (a variant set's properties, shared CSS and per-variant differences).
+* Rendering: frames paint their fills, borders and corner radii (smooth corners approximated); tints recolour their contents; stacks inside instances are laid out again for the instance's size and overrides, wrapping stacks included; visibility, tint, text colour and alignment, and fill and border colour overrides apply; shape groups scale with their layer.
+* Text is measured by shaping it with HarfRust, so wrapping and layout account for kerning.
+* Fonts embedded in a document's library files are used when those files sit next to it, and `SKETCH_MCP_FONT_DIRS` adds font folders.
+
+
+### Bug Fixes
+
+* A value of the wrong type no longer makes a document fail to load: it falls back to its default, an unreadable entry is dropped and an unreadable page is skipped.
+* Sketch 2025 text wraps according to its sizing; layer blurs in the `blurs` list are read.
+
+
+### Performance Improvements
+
+* Text measurement caches face matching and widths, and wraps without re-measuring whole lines; override lookups are indexed.
+
+
+### Build
+
+* `rmcp` 3.15.
+
+
 # 2.0.2 (2026-12-15)
 
 
