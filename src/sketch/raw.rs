@@ -111,6 +111,23 @@ pub struct FileRef {
     pub reference: String,
 }
 
+/// A layer's `image`: an archive reference (`{"_ref": "images/.."}`) or inline data
+/// (`{"data": {"_data": base64}}`).
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct ImageRef {
+    #[serde(rename = "_ref")]
+    pub reference: Option<String>,
+    pub data: Option<InlineData>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct InlineData {
+    #[serde(rename = "_data")]
+    pub data: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ForeignSymbol {

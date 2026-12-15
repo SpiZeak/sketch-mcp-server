@@ -42,6 +42,19 @@ impl Node {
     }
 }
 
+/// Whether a `_class` is a vector shape layer.
+pub fn is_shape(class: &str) -> bool {
+    matches!(
+        class,
+        "rectangle" | "oval" | "shapePath" | "triangle" | "star" | "polygon"
+    )
+}
+
+/// Whether a `_class` holds child layers.
+pub fn is_container(class: &str) -> bool {
+    matches!(class, "group" | "artboard" | "symbolMaster" | "shapeGroup" | "page")
+}
+
 /// Where the document came from; used to read assets (images, fonts) lazily.
 #[derive(Debug, Clone)]
 pub enum Source {

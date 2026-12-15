@@ -9,13 +9,12 @@ use std::sync::Arc;
 
 use base64::Engine;
 use resvg::{tiny_skia, usvg};
-use serde::Deserialize;
 use serde_json::Value;
 
 use crate::analysis;
-use crate::sketch::document::{Document, NodeIdx};
+use crate::sketch::document::{Document, NodeIdx, is_shape};
 use crate::sketch::loader::AssetReader;
-use crate::sketch::raw::{Frame, Layer};
+use crate::sketch::raw::{Frame, ImageRef, Layer};
 use crate::sketch::style::{self, Border, Color, Gradient, Style, TextInfo, TextRun};
 use fonts::{FontFace, FontSet};
 use geometry::n;
@@ -252,28 +251,6 @@ fn esc(s: &str) -> String {
         }
     }
     out
-}
-
-fn is_shape(class: &str) -> bool {
-    matches!(
-        class,
-        "rectangle" | "oval" | "shapePath" | "triangle" | "star" | "polygon"
-    )
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct ImageRef {
-    #[serde(rename = "_ref")]
-    reference: Option<String>,
-    data: Option<InlineData>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct InlineData {
-    #[serde(rename = "_data")]
-    data: Option<String>,
 }
 
 fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {

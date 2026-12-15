@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::sketch::document::{Document, NodeIdx};
+use crate::sketch::document::{Document, NodeIdx, is_container, is_shape};
+use crate::sketch::raw::ImageRef;
 use crate::sketch::style::{self, Color, Style, TextInfo};
 
 pub type QueryResult = Result<Value, String>;
@@ -55,17 +56,6 @@ pub fn load_summary(doc: &Document) -> Value {
 
 pub fn list_pages(doc: &Document) -> Value {
     Value::Array(doc.pages.iter().map(|&p| page_json(doc, p)).collect())
-}
-
-fn is_container(class: &str) -> bool {
-    matches!(class, "group" | "artboard" | "symbolMaster" | "shapeGroup" | "page")
-}
-
-fn is_shape(class: &str) -> bool {
-    matches!(
-        class,
-        "rectangle" | "oval" | "shapePath" | "triangle" | "star" | "polygon"
-    )
 }
 
 /// Corner radii in Sketch point order (top-left, top-right, bottom-right, bottom-left).
@@ -121,13 +111,6 @@ fn shape_json(doc: &Document, idx: NodeIdx) -> Value {
         v.insert("booleanOperation".into(), json!(name));
     }
     Value::Object(v)
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct ImageRef {
-    #[serde(rename = "_ref")]
-    reference: Option<String>,
 }
 
 fn image_json(doc: &Document, idx: NodeIdx) -> Value {
