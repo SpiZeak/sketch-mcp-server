@@ -1,5 +1,13 @@
 # Changelog
 
+# 2.0.1 (2026-12-15)
+
+
+### Build
+
+* macOS release binaries are cross-compiled on Linux with cargo-zigbuild, because hosted macOS runners were unavailable. 2.0.0 was tagged but never published; this is the first 2.0 release.
+
+
 # 2.0.0 (2026-12-15)
 
 
