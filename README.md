@@ -35,7 +35,7 @@ quarantine; if you download through a browser, run
 
 ### From source
 
-Requires a Rust toolchain (edition 2024).
+Requires Rust 1.89 or newer.
 
 ```bash
 cargo install --git https://github.com/SpiZeak/sketch-mcp-server
@@ -213,6 +213,7 @@ artboard renders to PNG in about 60 ms.
 cargo test                      # unit, fixture (tests/fixtures/test.sketch) and stdio end-to-end tests
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+cargo deny check                # advisories, licenses, sources (needs cargo-deny)
 cargo run -- --http 127.0.0.1:3000
 ```
 
