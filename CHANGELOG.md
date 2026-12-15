@@ -1,5 +1,15 @@
 # Changelog
 
+# 2.1.3 (2026-12-16)
+
+
+### Bug Fixes
+
+* SVG renders of artboards, frames and symbol masters without a background colour are transparent, as in Sketch's own export, instead of drawing a white background. PNGs still get an opaque white base.
+* Variable fonts get their real family and weight. A named instance's PostScript name such as `OpenSansRoman-Bold` is resolved through the font's `fvar` table (family "Open Sans", weight 700) instead of being guessed as "Open Sans Roman", so renders use the font, and a weight set on the `wght` axis (Sketch's Medium in a variable font) is no longer dropped.
+* Text info and design-token JSON report `fontWeight`, and the CSS from `getNodeCss` and `getDesignTokens` resolves fonts the same way the renderer does.
+
+
 # 2.1.2 (2026-12-15)
 
 
