@@ -201,7 +201,7 @@ Measured on a document with 74 MB of JSON (26k layers):
 |---|---|---|
 | TypeScript 1.x on Bun | 255 ms | 405 MiB |
 | TypeScript 1.x on Node | 427 ms | 465 MiB |
-| **Rust** | **~190 ms** | **84 MiB after load** (222 MiB with a full 4 MB structure dump) |
+| **Rust** | **~190 ms** | **84 MiB** |
 
 Layer trees are decoded into typed structs. Bulky fields (`style`, `attributedString`,
 `points`, overrides) stay as raw JSON until a tool needs them. A text-heavy 750×1624
