@@ -24,8 +24,8 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  # Runs alongside verify; the release job waits for both.
   build:
-    needs: verify
     strategy:
       matrix:
         include:
@@ -48,6 +48,7 @@ jobs:
       ZIG_VERSION: 0.17.1
       ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
       CARGO_ZIGBUILD_VERSION: 0.25.0
+      CARGO_ZIGBUILD_SHA256: 83011c374cd2186762f8a032c60f75938ffbcdc8d0ff2a2ccb82e36b2e96a0df
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - shell: bash
@@ -59,7 +60,10 @@ jobs:
           echo "$ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION" >> "$GITHUB_PATH"
-          cargo install --locked "cargo-zigbuild@$CARGO_ZIGBUILD_VERSION"
+          curl -fsSL -o "$RUNNER_TEMP/cargo-zigbuild.tar.xz" "https://github.com/rust-cross/cargo-zigbuild/releases/download/v$CARGO_ZIGBUILD_VERSION/cargo-zigbuild-x86_64-unknown-linux-gnu.tar.xz"
+          echo "$CARGO_ZIGBUILD_SHA256  $RUNNER_TEMP/cargo-zigbuild.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/cargo-zigbuild.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/cargo-zigbuild-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
       - if: matrix.zigbuild
         run: cargo zigbuild --locked --release --target "$TARGET"
       - if: ${{ !matrix.zigbuild }}
@@ -82,7 +86,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [verify, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
