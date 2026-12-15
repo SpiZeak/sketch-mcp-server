@@ -1,7 +1,7 @@
 //! Renders layers to SVG, and rasterises that SVG to PNG with resvg.
 
-pub mod fonts;
-pub mod geometry;
+pub(crate) mod fonts;
+mod geometry;
 mod paint;
 mod symbols;
 mod text;

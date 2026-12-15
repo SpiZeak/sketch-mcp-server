@@ -49,7 +49,7 @@ const SYMBOL_FAMILIES: &[&str] = &[
     "DejaVu Sans",
 ];
 
-pub struct FontSet {
+pub(crate) struct FontSet {
     pub db: Arc<fontdb::Database>,
     /// PostScript name → index in `db.faces()` (which is also the usvg font key).
     by_ps_name: HashMap<String, usize>,
@@ -137,7 +137,7 @@ static SYSTEM_FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
 static SYSTEM_SET: LazyLock<Arc<FontSet>> = LazyLock::new(|| Arc::new(FontSet::new((**SYSTEM_FONTS).clone())));
 
 /// System fonts plus the fonts embedded in the document, built on first use.
-pub fn document_fonts(doc: &Document) -> Arc<FontSet> {
+pub(crate) fn document_fonts(doc: &Document) -> Arc<FontSet> {
     doc.fonts
         .get_or_init(|| {
             if doc.font_refs.is_empty() {
@@ -171,13 +171,13 @@ fn has_char(db: &fontdb::Database, id: fontdb::ID, c: char) -> bool {
 }
 
 /// usvg font resolver: normal selection from the database, bounded fallback.
-pub struct Resolver {
+pub(crate) struct Resolver {
     inner: usvg::FontdbResolver,
     set: Arc<FontSet>,
 }
 
 impl Resolver {
-    pub fn new(set: Arc<FontSet>) -> Self {
+    pub(crate) fn new(set: Arc<FontSet>) -> Self {
         let db = set.db.clone();
         Self {
             inner: usvg::FontdbResolver::new(move || db),
@@ -225,7 +225,7 @@ impl usvg::FontResolver for Resolver {
 }
 
 #[derive(Debug, Clone)]
-pub struct FontFace {
+pub(crate) struct FontFace {
     pub family: String,
     pub weight: u16,
     pub italic: bool,
@@ -233,7 +233,7 @@ pub struct FontFace {
     pub exact: bool,
 }
 
-pub fn weight_from_name(name: &str) -> u16 {
+pub(crate) fn weight_from_name(name: &str) -> u16 {
     let lower = name.to_lowercase();
     let suffix = lower.rsplit(['-', ' ']).next().unwrap_or(&lower);
     const WEIGHTS: &[(&str, u16)] = &[
@@ -259,7 +259,7 @@ pub fn weight_from_name(name: &str) -> u16 {
 
 /// Family names a PostScript base name may correspond to: `HelveticaNeue` →
 /// `Helvetica Neue`, `PingFangSC` → `PingFang SC` / `Ping Fang SC`, `SFProText` → `SF Pro Text`.
-pub fn family_candidates(base: &str) -> Vec<String> {
+pub(crate) fn family_candidates(base: &str) -> Vec<String> {
     let chars: Vec<char> = base.chars().collect();
     let mut split = String::new();
     for (i, &c) in chars.iter().enumerate() {
@@ -287,7 +287,7 @@ pub fn family_candidates(base: &str) -> Vec<String> {
 }
 
 /// Maps a PostScript font name (what Sketch stores) to a family, weight and style.
-pub fn resolve_font(fonts: Option<&FontSet>, ps_name: &str) -> FontFace {
+pub(crate) fn resolve_font(fonts: Option<&FontSet>, ps_name: &str) -> FontFace {
     let lower = ps_name.to_lowercase();
     let italic = lower.contains("italic") || lower.contains("oblique");
     let base = ps_name.split('-').next().unwrap_or(ps_name);
@@ -321,7 +321,7 @@ pub fn resolve_font(fonts: Option<&FontSet>, ps_name: &str) -> FontFace {
     }
 }
 
-pub fn has_cjk(text: &str) -> bool {
+pub(crate) fn has_cjk(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(c as u32,
             0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)

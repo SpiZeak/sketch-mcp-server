@@ -18,7 +18,7 @@ use crate::sketch::loader;
 
 /// Default cap on a JSON tool result. A whole large document dumped as JSON is useless to a
 /// model and can crash clients; callers get an error telling them how to narrow the request.
-pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 256 * 1024;
+pub(crate) const DEFAULT_MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
 type ToolResult = Result<CallToolResult, String>;
 
@@ -68,27 +68,27 @@ fn lenient_f64<'de, D: Deserializer<'de>>(de: D) -> Result<Option<f64>, D::Error
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct NodeIdParams {
+pub(crate) struct NodeIdParams {
     /// The ID of the node (its do_objectID).
     pub node_id: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct LoadPathParams {
+pub(crate) struct LoadPathParams {
     /// Path to a .sketch file, an unzipped Sketch directory, or a Sketch JSON file. `~` is expanded.
     pub path: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct LoadConfigParams {
+pub(crate) struct LoadConfigParams {
     /// A Sketch config object: {"document": {"name": "...", "pages": [<page layer>, ...]}}.
     pub cfg: Value,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct FindByNameParams {
+pub(crate) struct FindByNameParams {
     /// Text to search for in layer names (case-insensitive substring match).
     pub name: String,
     /// Maximum number of results to return (default 10).
@@ -101,7 +101,7 @@ pub struct FindByNameParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ListNodesParams {
+pub(crate) struct ListNodesParams {
     /// Only nodes of this type (Sketch `_class`), e.g. "text", "rectangle", "symbolInstance".
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
@@ -118,7 +118,7 @@ pub struct ListNodesParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ListNodesByPageParams {
+pub(crate) struct ListNodesByPageParams {
     /// The ID of the page (or of any container node) whose descendants to list.
     pub page_id: String,
     /// Only nodes of this type (Sketch `_class`), e.g. "text", "rectangle".
@@ -137,14 +137,14 @@ pub struct ListNodesByPageParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct MultipleNodeParams {
+pub(crate) struct MultipleNodeParams {
     /// Node IDs to look up (at most 100).
     pub node_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct PageStructureParams {
+pub(crate) struct PageStructureParams {
     /// The ID of the page (or of any node) whose hierarchy to return.
     pub page_id: String,
     /// Include position, size and visibility for each node (default true).
@@ -157,7 +157,7 @@ pub struct PageStructureParams {
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct DocumentStructureParams {
+pub(crate) struct DocumentStructureParams {
     /// Include position, size and visibility for each node (default false).
     #[serde(default)]
     pub include_details: Option<bool>,
@@ -184,7 +184,7 @@ pub struct DocumentStructureParams {
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct PaginationParams {
+pub(crate) struct PaginationParams {
     /// Maximum number of results to return (default 100).
     #[serde(default, deserialize_with = "lenient_usize")]
     pub limit: Option<usize>,
@@ -195,7 +195,7 @@ pub struct PaginationParams {
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SymbolInstancesParams {
+pub(crate) struct SymbolInstancesParams {
     /// Only instances of this symbol (the master's symbolID).
     #[serde(rename = "symbolID", default)]
     pub symbol_id: Option<String>,
@@ -208,7 +208,7 @@ pub struct SymbolInstancesParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct SymbolIdParams {
+pub(crate) struct SymbolIdParams {
     /// The symbolID shared by a symbol master and its instances.
     #[serde(rename = "symbolID")]
     pub symbol_id: String,
@@ -216,14 +216,14 @@ pub struct SymbolIdParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct InstanceIdParams {
+pub(crate) struct InstanceIdParams {
     /// The ID of the symbol instance.
     pub instance_id: String,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct NodesSummaryParams {
+pub(crate) struct NodesSummaryParams {
     /// Limit the summary to this page (or any node's descendants).
     #[serde(default)]
     pub page_id: Option<String>,
@@ -240,7 +240,7 @@ pub struct NodesSummaryParams {
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
-pub enum ImageFormat {
+pub(crate) enum ImageFormat {
     #[default]
     Png,
     Svg,
@@ -248,7 +248,7 @@ pub enum ImageFormat {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct RenderParams {
+pub(crate) struct RenderParams {
     /// The ID of the node to render. Pages render all their visible content.
     pub node_id: String,
     /// "png" (default) returns an image the model can see; "svg" returns SVG markup as text (images become placeholders).

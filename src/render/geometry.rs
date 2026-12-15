@@ -7,7 +7,7 @@ use crate::sketch::raw::Frame;
 use crate::sketch::style::CurvePoint;
 
 /// Formats a coordinate compactly (at most 3 decimals, no trailing zeros).
-pub fn n(v: f64) -> String {
+pub(super) fn n(v: f64) -> String {
     if !v.is_finite() {
         return "0".into();
     }
@@ -20,7 +20,7 @@ pub fn n(v: f64) -> String {
 ///
 /// Sketch stores the outgoing control point of a vertex in `curveFrom` and the incoming one
 /// in `curveTo`, so the segment A→B is `C A.curveFrom B.curveTo B`.
-pub fn points_path(points: &[CurvePoint], closed: bool, f: Frame) -> String {
+pub(super) fn points_path(points: &[CurvePoint], closed: bool, f: Frame) -> String {
     let mut d = String::new();
     let Some(first) = points.first() else { return d };
     let p = |(x, y): (f64, f64)| format!("{} {}", n(f.x + x * f.width), n(f.y + y * f.height));
@@ -46,7 +46,7 @@ pub fn points_path(points: &[CurvePoint], closed: bool, f: Frame) -> String {
 
 /// Rounded rectangle filling frame `f`, with per-corner radii
 /// (top-left, top-right, bottom-right, bottom-left).
-pub fn rect_path(f: Frame, radii: [f64; 4]) -> String {
+pub(super) fn rect_path(f: Frame, radii: [f64; 4]) -> String {
     let (x0, y0, w, h) = (f.x, f.y, f.width, f.height);
     let (x1, y1) = (x0 + w, y0 + h);
     let max = (w.min(h) / 2.0).max(0.0);
@@ -77,7 +77,7 @@ pub fn rect_path(f: Frame, radii: [f64; 4]) -> String {
 }
 
 /// Ellipse inscribed in frame `f`.
-pub fn ellipse_path(f: Frame) -> String {
+pub(super) fn ellipse_path(f: Frame) -> String {
     let (rx, ry) = (f.width / 2.0, f.height / 2.0);
     let cy = f.y + ry;
     format!(
@@ -91,7 +91,7 @@ pub fn ellipse_path(f: Frame) -> String {
 }
 
 /// Allows only path-data characters, so legacy `pathData` cannot inject markup.
-pub fn sanitize_path_data(d: &str) -> Option<String> {
+pub(super) fn sanitize_path_data(d: &str) -> Option<String> {
     let ok = d
         .chars()
         .all(|c| c.is_ascii_digit() || " \t\n,.-+eEMmLlHhVvCcSsQqTtAaZz".contains(c));
@@ -125,7 +125,7 @@ fn axis(pos: f64, size: f64, old: f64, new: f64, fix_start: bool, fix_end: bool,
 
 /// New frame of a child when its parent is resized from `old` to `new`, following Sketch's
 /// resizing constraints (`resizingConstraint`, where a cleared bit means "fixed").
-pub fn constrain(child: Frame, constraint: Option<i64>, old: (f64, f64), new: (f64, f64)) -> Frame {
+pub(super) fn constrain(child: Frame, constraint: Option<i64>, old: (f64, f64), new: (f64, f64)) -> Frame {
     if (old.0 - new.0).abs() < 1e-6 && (old.1 - new.1).abs() < 1e-6 {
         return child;
     }

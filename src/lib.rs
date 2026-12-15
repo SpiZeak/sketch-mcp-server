@@ -2,7 +2,7 @@
 
 pub mod analysis;
 pub mod render;
-pub mod server;
+mod server;
 pub mod sketch;
 
 pub use server::SketchServer;
