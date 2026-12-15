@@ -32,21 +32,38 @@ jobs:
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
-            os: ubuntu-24.04-arm
+            os: ubuntu-26.04-arm
+          # Cross-compiled on Linux: hosted macOS arm64 runners are often unavailable.
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: ubuntu-latest
+            zigbuild: true
           - target: x86_64-apple-darwin
-            os: macos-latest
+            os: ubuntu-latest
+            zigbuild: true
           - target: x86_64-pc-windows-msvc
             os: windows-latest
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
+      ZIG_VERSION: 0.17.1
+      ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+      CARGO_ZIGBUILD_VERSION: 0.25.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - shell: bash
         run: rustup update stable --no-self-update && rustup default stable && rustup target add "$TARGET"
-      - shell: bash
+      - name: Install zig and cargo-zigbuild
+        if: matrix.zigbuild
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz"
+          echo "$ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION" >> "$GITHUB_PATH"
+          cargo install --locked "cargo-zigbuild@$CARGO_ZIGBUILD_VERSION"
+      - if: matrix.zigbuild
+        run: cargo zigbuild --locked --release --target "$TARGET"
+      - if: ${{ !matrix.zigbuild }}
+        shell: bash
         run: cargo build --locked --release --target "$TARGET"
       - name: Package
         shell: bash
