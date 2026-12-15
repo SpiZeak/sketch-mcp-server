@@ -23,6 +23,20 @@ struct Item {
     fill_main: bool,
 }
 
+/// A layer's minimum and maximum size as `((min_w, min_h), (max_w, max_h))`; zero means
+/// no limit.
+fn limits(doc: &crate::sketch::document::Document, idx: NodeIdx) -> ((f64, f64), (f64, f64)) {
+    let layer = &doc.node(idx).layer;
+    let size = |s: Option<&str>| s.and_then(parse_point).unwrap_or((0.0, 0.0));
+    (size(layer.min_size.as_deref()), size(layer.max_size.as_deref()))
+}
+
+/// `v` kept between `min` and `max`, where a zero `max` is no limit.
+fn clamp_axis(v: f64, min: f64, max: f64) -> f64 {
+    let v = if max > 0.0 { v.min(max) } else { v };
+    v.max(min)
+}
+
 /// The stack layout of a container, when it has one that this module lays out.
 pub(super) fn stack_layout(ctx: &Ctx<'_>, idx: NodeIdx) -> Option<GroupLayout> {
     let layout: GroupLayout = style::parse_raw(&ctx.doc.node(idx).layer.group_layout);
@@ -60,12 +74,14 @@ impl Ctx<'_> {
             }
             let (ws, hs) = self.sizing(c, ov);
             let stored = doc.node(c).frame();
+            let ((min_w, _), (max_w, _)) = limits(doc, c);
             let width = match ws {
                 FILL if !horizontal => Some(inner_w),
                 FILL => None,
                 FIT => Some(self.fit_size(c, ov, None, 0).0),
                 _ => Some(stored.width),
-            };
+            }
+            .map(|w| clamp_axis(w, min_w, max_w));
             items.push(Item {
                 slot,
                 idx: c,
@@ -86,19 +102,22 @@ impl Ctx<'_> {
                 0.0
             };
             for item in items.iter_mut().filter(|i| i.width.is_none()) {
-                item.width = Some(share);
+                let ((min_w, _), (max_w, _)) = limits(doc, item.idx);
+                item.width = Some(clamp_axis(share, min_w, max_w));
             }
         }
         // Heights, now that widths (and so text wrapping) are known.
         for item in &mut items {
             let (_, hs) = self.sizing(item.idx, ov);
             let stored = doc.node(item.idx).frame();
+            let ((_, min_h), (_, max_h)) = limits(doc, item.idx);
             item.height = match hs {
                 FILL if horizontal => Some(inner_h),
                 FILL => None,
                 FIT => Some(self.fit_size(item.idx, ov, item.width, 0).1),
                 _ => Some(stored.height),
-            };
+            }
+            .map(|h| clamp_axis(h, min_h, max_h));
         }
         if !horizontal {
             let used: f64 = items.iter().filter_map(|i| i.height).sum();
@@ -109,7 +128,8 @@ impl Ctx<'_> {
                 0.0
             };
             for item in items.iter_mut().filter(|i| i.height.is_none()) {
-                item.height = Some(share);
+                let ((_, min_h), (_, max_h)) = limits(doc, item.idx);
+                item.height = Some(clamp_axis(share, min_h, max_h));
             }
         }
 
@@ -216,6 +236,8 @@ impl Ctx<'_> {
             } else {
                 stored.height
             };
+            let ((min_w, min_h), (max_w, max_h)) = limits(doc, c);
+            let (w, h) = (clamp_axis(w, min_w, max_w), clamp_axis(h, min_h, max_h));
             let (main, cross) = if horizontal { (w, h) } else { (h, w) };
             items.push((slot, main, cross));
         }
@@ -374,15 +396,15 @@ impl Ctx<'_> {
                     (r.max(f.x + f.width), b.max(f.y + f.height))
                 });
             let (ws, hs) = (layer.horizontal_sizing.unwrap_or(0), layer.vertical_sizing.unwrap_or(0));
-            let (min_w, min_h) = layer.min_size.as_deref().and_then(parse_point).unwrap_or((0.0, 0.0));
+            let ((min_w, min_h), (max_w, max_h)) = limits(doc, idx);
             return (
                 if ws == FIT {
-                    (right + layer.right_padding).max(min_w)
+                    clamp_axis(right + layer.right_padding, min_w, max_w)
                 } else {
                     stored.0
                 },
                 if hs == FIT {
-                    (bottom + layer.bottom_padding).max(min_h)
+                    clamp_axis(bottom + layer.bottom_padding, min_h, max_h)
                 } else {
                     stored.1
                 },
@@ -424,10 +446,18 @@ impl Ctx<'_> {
             (cross + pad_w, main + pad_h)
         };
         let (ws, hs) = (layer.horizontal_sizing.unwrap_or(0), layer.vertical_sizing.unwrap_or(0));
-        let (min_w, min_h) = layer.min_size.as_deref().and_then(parse_point).unwrap_or((0.0, 0.0));
+        let ((min_w, min_h), (max_w, max_h)) = limits(doc, idx);
         (
-            if ws == FIT { content_w.max(min_w) } else { stored.0 },
-            if hs == FIT { content_h.max(min_h) } else { stored.1 },
+            if ws == FIT {
+                clamp_axis(content_w, min_w, max_w)
+            } else {
+                stored.0
+            },
+            if hs == FIT {
+                clamp_axis(content_h, min_h, max_h)
+            } else {
+                stored.1
+            },
         )
     }
 }

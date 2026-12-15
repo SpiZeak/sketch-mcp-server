@@ -498,3 +498,28 @@ fn png_output_embeds_images_at_their_drawn_size() {
         "SVG output uses a placeholder, as before: {original}"
     );
 }
+
+#[test]
+fn stack_children_stay_within_their_maximum_size() {
+    // Topmost first: the text, then the square, 10 apart.
+    let d = page(json!([
+        {"_class": "symbolMaster", "do_objectID": "M", "name": "Row", "symbolID": "S", "groupBehavior": 1,
+         "groupLayout": {"_class": "MSImmutableFlexGroupLayout", "flexDirection": 0, "justifyContent": 0, "alignItems": 0, "allGuttersGap": 10},
+         "frame": {"x": 0, "y": 0, "width": 300, "height": 20},
+         "layers": [
+            {"_class": "rectangle", "do_objectID": "SQ", "frame": {"x": 40, "y": 0, "width": 10, "height": 10},
+             "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(0.0, 1.0, 0.0)}]}},
+            {"_class": "text", "do_objectID": "T", "horizontalSizing": 1, "verticalSizing": 0, "maxSize": "{50, 0}",
+             "frame": {"x": 0, "y": 0, "width": 30, "height": 20},
+             "attributedString": {"string": "abc", "attributes": [{"location": 0, "length": 3, "attributes": {
+                 "MSAttributedStringFontAttribute": {"attributes": {"name": "NoSuchFont", "size": 10}}}}]}}
+         ]},
+        {"_class": "symbolInstance", "do_objectID": "I", "symbolID": "S", "frame": {"x": 0, "y": 100, "width": 300, "height": 20},
+         "overrideValues": [{"overrideName": "T_stringValue", "value": "a much longer label than fits"}]}
+    ]));
+    let s = svg(&d, "I");
+    assert!(
+        s.contains(r#"<g transform="translate(60 0)">"#),
+        "the square follows the capped text: {s}"
+    );
+}
