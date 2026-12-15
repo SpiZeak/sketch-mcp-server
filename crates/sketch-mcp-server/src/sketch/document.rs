@@ -185,6 +185,11 @@ impl Document {
         0..self.page_nodes_end
     }
 
+    /// Whether `idx` is a page root. Decided by position, because config pages may omit `_class`.
+    pub fn is_page(&self, idx: NodeIdx) -> bool {
+        idx < self.page_nodes_end && self.node(idx).parent.is_none()
+    }
+
     pub fn is_foreign(&self, idx: NodeIdx) -> bool {
         idx >= self.page_nodes_end
     }
@@ -231,7 +236,7 @@ impl Document {
         let mut cur = Some(idx);
         while let Some(i) = cur {
             let node = self.node(i);
-            if node.parent.is_none() && node.class() == "page" {
+            if self.is_page(i) {
                 break;
             }
             let f = node.frame();

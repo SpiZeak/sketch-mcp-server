@@ -23,10 +23,23 @@ pub fn load_path(path: &Path) -> Result<Document> {
     if meta.is_dir() {
         return load_directory(path);
     }
+    // Devices and FIFOs would block or never end; only plain files are loaded.
+    if !meta.is_file() {
+        bail!("{} is not a regular file or directory", path.display());
+    }
     if is_zip(path)? {
         return load_archive(path);
     }
-    let bytes = std::fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    if meta.len() > MAX_JSON_ENTRY_BYTES {
+        bail!("{} is too large ({} bytes)", path.display(), meta.len());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|f| f.take(MAX_JSON_ENTRY_BYTES + 1).read_to_end(&mut bytes))
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    if bytes.len() as u64 > MAX_JSON_ENTRY_BYTES {
+        bail!("{} is too large", path.display());
+    }
     load_json_bytes(&bytes, file_stem(path))
 }
 
@@ -103,7 +116,8 @@ impl Container for ZipContainer {
         if entry.size() > limit {
             bail!("{name} is too large ({} bytes)", entry.size());
         }
-        let mut buf = Vec::with_capacity(entry.size() as usize);
+        // The declared size comes from the archive itself, so don't trust it for allocation.
+        let mut buf = Vec::with_capacity(entry.size().min(16 << 20) as usize);
         entry.by_ref().take(limit + 1).read_to_end(&mut buf)?;
         if buf.len() as u64 > limit {
             bail!("{name} is too large");
@@ -192,7 +206,8 @@ fn load_container(mut c: impl Container, source: Source, name: Option<String>) -
     let mut order: Vec<String> = document
         .pages
         .iter()
-        .filter(|r| !r.reference.is_empty())
+        // References come from the file; never let them point outside `pages/`.
+        .filter(|r| r.reference.starts_with("pages/") && is_safe_asset_ref(&r.reference))
         .map(|r| {
             if r.reference.ends_with(".json") {
                 r.reference.clone()
@@ -313,6 +328,32 @@ mod tests {
         assert_eq!(doc.name, "Doc");
         assert_eq!(doc.pages.len(), 1);
         assert!(doc.find("l1").is_some());
+    }
+
+    #[test]
+    fn rejects_devices_and_fifos() {
+        let err = load_path(Path::new("/dev/null")).unwrap_err();
+        assert!(format!("{err:#}").contains("not a regular file"), "{err:#}");
+    }
+
+    #[test]
+    fn page_refs_cannot_escape_the_directory() {
+        let root = std::env::temp_dir().join(format!("sketch-mcp-ref-test-{}", std::process::id()));
+        let dir = root.join("doc");
+        std::fs::create_dir_all(dir.join("pages")).unwrap();
+        std::fs::write(root.join("secret.json"), r#"{"name": "SECRET", "do_objectID": "S"}"#).unwrap();
+        std::fs::write(
+            dir.join("document.json"),
+            format!(
+                r#"{{"pages": [{{"_ref": "../secret"}}, {{"_ref": "{}"}}, {{"_ref": "pages/../../secret"}}]}}"#,
+                root.join("secret").display()
+            ),
+        )
+        .unwrap();
+        let doc = load_path(&dir).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(doc.pages.is_empty());
+        assert!(doc.find("S").is_none());
     }
 
     #[test]

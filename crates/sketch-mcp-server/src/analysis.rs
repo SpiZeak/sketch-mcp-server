@@ -238,7 +238,7 @@ pub fn node_info(doc: &Document, idx: NodeIdx) -> Value {
     if let Some(bg) = background_color(doc, idx) {
         v["backgroundColor"] = bg.to_json();
     }
-    if is_container(class) {
+    if is_container(class) || doc.is_page(idx) {
         v["children"] = Value::Array(node.children.iter().map(|&c| id_value(doc, c)).collect());
     }
     v

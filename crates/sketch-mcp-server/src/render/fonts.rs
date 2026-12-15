@@ -198,13 +198,24 @@ impl usvg::FontResolver for Resolver {
             Some(Some(key)) if !used.contains(&key) => return Some(key),
             _ => {}
         }
-        let found = self
-            .set
-            .fallback
-            .iter()
-            .find(|(key, id)| !used.contains(key) && has_char(&self.set.db, *id, c))
-            .map(|(key, _)| *key);
-        self.set.memo.lock().unwrap_or_else(|e| e.into_inner()).insert(c, found);
+        let mut found = None;
+        let mut constrained = false;
+        for (key, id) in &self.set.fallback {
+            if !has_char(&self.set.db, *id, c) {
+                continue;
+            }
+            if used.contains(key) {
+                constrained = true;
+                continue;
+            }
+            found = Some(*key);
+            break;
+        }
+        // `used` differs per text span, so only an answer it did not shape is valid for
+        // later calls; the memo is shared by every render using this font set.
+        if !constrained {
+            self.set.memo.lock().unwrap_or_else(|e| e.into_inner()).insert(c, found);
+        }
         found
     }
 

@@ -50,11 +50,13 @@ pub struct Rendered {
 }
 
 const MAX_SYMBOL_DEPTH: usize = 16;
+/// Upper bound on layers emitted per render, so pathological symbol nesting stays bounded.
+const MAX_EMITTED_LAYERS: usize = 200_000;
 const MAX_PIXELS: u64 = 64_000_000;
 
 pub fn render(doc: &Document, idx: NodeIdx, opts: &RenderOptions) -> Result<Rendered, String> {
     let node = doc.node(idx);
-    let (view, body_frame) = if node.class() == "page" {
+    let (view, body_frame) = if doc.is_page(idx) {
         let bbox = page_bounds(doc, idx).ok_or("This page has no visible layers to render")?;
         // The page keeps its own size so its children are not re-laid-out.
         let f = node.frame();
@@ -96,6 +98,8 @@ pub fn render(doc: &Document, idx: NodeIdx, opts: &RenderOptions) -> Result<Rend
         font_cache: HashMap::new(),
         warnings: BTreeSet::new(),
         symbol_depth: 0,
+        active_masters: Vec::new(),
+        emitted: 0,
     };
     let mut body = String::new();
     ctx.emit(idx, body_frame, &Overrides::default(), true, &mut body);
@@ -320,6 +324,9 @@ struct Ctx<'a> {
     font_cache: HashMap<String, FontFace>,
     warnings: BTreeSet<String>,
     symbol_depth: usize,
+    /// Masters currently being expanded, to detect symbols that contain themselves.
+    active_masters: Vec<NodeIdx>,
+    emitted: usize,
 }
 
 impl Ctx<'_> {
@@ -392,6 +399,13 @@ impl Ctx<'_> {
     }
 
     fn emit(&mut self, idx: NodeIdx, frame: Frame, ov: &Overrides, root: bool, out: &mut String) {
+        self.emitted += 1;
+        if self.emitted > MAX_EMITTED_LAYERS {
+            if self.emitted == MAX_EMITTED_LAYERS + 1 {
+                self.warn("Rendering stopped early: the layer tree (with symbols expanded) is too large");
+            }
+            return;
+        }
         let doc = self.doc;
         let node = doc.node(idx);
         let layer = &node.layer;
@@ -800,10 +814,19 @@ impl Ctx<'_> {
         if style.blur.as_ref().is_some_and(|b| b.is_enabled && b.blur_type != 0) {
             self.warn("Background and motion blurs are not rendered");
         }
+        let border_reach = style
+            .enabled_borders()
+            .map(|b| match b.position {
+                1 => 0.0,
+                2 => b.thickness(),
+                _ => b.thickness() / 2.0,
+            })
+            .fold(0.0, f64::max);
         let reach = shadows
             .iter()
             .map(|s| s.blur_radius * 2.0 + s.offset_x.abs().max(s.offset_y.abs()) + s.spread.abs())
             .fold(blur.unwrap_or(0.0) * 2.0, f64::max)
+            + border_reach
             + 2.0;
         let id = self.id("f");
         let mut fx = format!(
@@ -896,6 +919,13 @@ impl Ctx<'_> {
             );
             return;
         };
+        if self.active_masters.contains(&master) {
+            self.warn(format!(
+                "Symbol {} contains an instance of itself; the nested copy was skipped",
+                doc.node(master).name()
+            ));
+            return;
+        }
         if self.symbol_depth >= MAX_SYMBOL_DEPTH {
             self.warn("Symbol nesting is too deep; inner symbols were skipped");
             return;
@@ -910,6 +940,7 @@ impl Ctx<'_> {
         }
         // A scaled instance lays the master out at size/scale, then scales the result up.
         let scale = node.layer.scale.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
+        self.active_masters.push(master);
         self.symbol_depth += 1;
         let mut kids = String::new();
         self.emit_children(
@@ -919,6 +950,7 @@ impl Ctx<'_> {
             &inner,
             &mut kids,
         );
+        self.active_masters.pop();
         self.symbol_depth -= 1;
         if !kids.is_empty() {
             if scale != 1.0 {
@@ -1228,6 +1260,87 @@ mod tests {
         let decoded = tiny_skia::Pixmap::decode_png(&png.data).unwrap();
         assert_eq!(decoded.width(), 100);
         assert!(r.warnings.iter().any(|w| w.contains("missing.png")), "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn self_nesting_symbols_terminate() {
+        let instance = |id: &str| {
+            json!({"_class": "symbolInstance", "do_objectID": id, "symbolID": "S",
+            "frame": {"x": 0, "y": 0, "width": 10, "height": 10}})
+        };
+        let d = load_config(
+            &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+            {"_class": "symbolMaster", "do_objectID": "M", "name": "Loop", "symbolID": "S",
+             "frame": {"width": 10, "height": 10},
+             "layers": [instance("a"), instance("b"), instance("c"), instance("d")]},
+            instance("I")]}]}}),
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let r = render(
+            &d,
+            d.find("I").unwrap(),
+            &RenderOptions {
+                format: Format::Svg,
+                scale: 1.0,
+                max_size: 100,
+            },
+        )
+        .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(
+            r.warnings.iter().any(|w| w.contains("contains an instance of itself")),
+            "{:?}",
+            r.warnings
+        );
+    }
+
+    #[test]
+    fn config_pages_without_class_render_as_pages() {
+        let d = load_config(
+            &json!({"document": {"pages": [{"id": "p1", "frame": {"x": 50, "y": 50}, "layers": [
+            {"_class": "rectangle", "do_objectID": "R", "frame": {"x": 10, "y": 20, "width": 30, "height": 40}}]}]}}),
+        )
+        .unwrap();
+        let r = render(
+            &d,
+            d.find("p1").unwrap(),
+            &RenderOptions {
+                format: Format::Svg,
+                scale: 1.0,
+                max_size: 100,
+            },
+        )
+        .unwrap();
+        assert_eq!((r.width, r.height), (30.0, 40.0));
+        assert_eq!(
+            d.absolute_position(d.find("R").unwrap()),
+            (10.0, 20.0),
+            "page frames add no offset"
+        );
+    }
+
+    #[test]
+    fn effect_region_covers_outside_borders() {
+        let d = load_config(
+            &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+            {"_class": "rectangle", "do_objectID": "R", "frame": {"width": 20, "height": 20},
+             "style": {"borders": [{"isEnabled": true, "thickness": 6, "position": 2}],
+                       "shadows": [{"isEnabled": true, "blurRadius": 0}]}}]}]}}),
+        )
+        .unwrap();
+        let svg = render(
+            &d,
+            d.find("R").unwrap(),
+            &RenderOptions {
+                format: Format::Svg,
+                scale: 1.0,
+                max_size: 100,
+            },
+        )
+        .unwrap()
+        .svg;
+        assert!(svg.contains(r#"filterUnits="userSpaceOnUse" x="-8""#), "{svg}");
     }
 
     #[test]
