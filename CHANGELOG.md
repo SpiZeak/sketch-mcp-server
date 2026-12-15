@@ -1,5 +1,19 @@
 # Changelog
 
+# 2.0.2 (2026-12-15)
+
+
+### Bug Fixes
+
+* Page files and page references ending in `.JSON` (any case) are now recognised in unpacked Sketch folders and archives.
+
+
+### Build
+
+* The crate moved to the repository root; install from Git with `cargo install --git https://github.com/SpiZeak/sketch-mcp-server`.
+* Requires Rust 1.89 or newer (`rust-version`). CI checks it, along with cargo-deny advisories, licenses and sources.
+
+
 # 2.0.1 (2026-12-15)
 
 
