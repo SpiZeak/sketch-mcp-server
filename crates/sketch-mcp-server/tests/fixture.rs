@@ -1,4 +1,4 @@
-//! Exercises every query and the renderer against the real `test/test.sketch` fixture.
+//! Exercises every query and the renderer against the real `tests/fixtures/test.sketch` fixture.
 
 use std::path::PathBuf;
 
@@ -8,7 +8,7 @@ use sketch_mcp_server::sketch::document::Document;
 use sketch_mcp_server::sketch::loader;
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test/test.sketch")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test.sketch")
 }
 
 fn fixture() -> Document {

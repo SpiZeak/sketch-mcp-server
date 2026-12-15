@@ -13,7 +13,7 @@ use tokio::process::Command;
 const BIN: &str = env!("CARGO_BIN_EXE_sketch-mcp-server");
 
 fn fixture() -> String {
-    format!("{}/../../test/test.sketch", env!("CARGO_MANIFEST_DIR"))
+    format!("{}/tests/fixtures/test.sketch", env!("CARGO_MANIFEST_DIR"))
 }
 
 async fn read_message(lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>) -> Value {

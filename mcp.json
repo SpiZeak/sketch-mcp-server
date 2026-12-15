@@ -1,10 +1,7 @@
 {
   "mcpServers": {
     "sketch-mcp-server": {
-      "command": "npx",
-      "args": [
-        "sketch-mcp-server"
-      ]
+      "command": "sketch-mcp-server"
     }
   }
 }
