@@ -7,14 +7,20 @@
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+use super::lenient;
+
 pub type Raw = Option<Box<RawValue>>;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Frame {
+    #[serde(deserialize_with = "lenient::f64")]
     pub x: f64,
+    #[serde(deserialize_with = "lenient::f64")]
     pub y: f64,
+    #[serde(deserialize_with = "lenient::f64")]
     pub width: f64,
+    #[serde(deserialize_with = "lenient::f64")]
     pub height: f64,
 }
 
@@ -26,67 +32,67 @@ fn yes() -> bool {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layer {
-    #[serde(rename = "do_objectID", default)]
+    #[serde(rename = "do_objectID", default, deserialize_with = "lenient::opt_string")]
     pub object_id: Option<String>,
     /// Non-Sketch configs (and the original TypeScript server) use `id`; it wins over `do_objectID`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_string")]
     pub id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_string")]
     pub name: Option<String>,
-    #[serde(rename = "_class", default)]
+    #[serde(rename = "_class", default, deserialize_with = "lenient::opt_string")]
     pub class: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_object")]
     pub frame: Option<Frame>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::f64")]
     pub rotation: f64,
-    #[serde(default = "yes")]
+    #[serde(default = "yes", deserialize_with = "lenient::bool_true")]
     pub is_visible: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::bool")]
     pub is_locked: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::bool")]
     pub is_flipped_horizontal: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::bool")]
     pub is_flipped_vertical: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::bool")]
     pub has_clipping_mask: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::bool")]
     pub should_break_mask_chain: bool,
-    #[serde(rename = "symbolID", default)]
+    #[serde(rename = "symbolID", default, deserialize_with = "lenient::opt_string")]
     pub symbol_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_f64")]
     pub fixed_radius: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_bool")]
     pub is_closed: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub point_radius_behaviour: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub boolean_operation: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::bool")]
     pub has_background_color: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::bool")]
     pub include_background_color_in_export: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::bool")]
     pub include_background_color_in_instance: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub text_behaviour: Option<i64>,
     /// Container kind in Sketch 2025+: 0 = group, 1 = frame, 2 = graphic.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub group_behavior: Option<i64>,
     /// Sizing in a stack layout (Sketch 2025+): 0 fixed, 1 fit content, 2 fill, 3 relative.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub horizontal_sizing: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub vertical_sizing: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::f64")]
     pub left_padding: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::f64")]
     pub right_padding: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::f64")]
     pub top_padding: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::f64")]
     pub bottom_padding: f64,
     /// `"{w, h}"`; zero means no minimum.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_string")]
     pub min_size: Option<String>,
     /// Stack layout of a container (`MSImmutableFlexGroupLayout`, ...), parsed on demand.
     #[serde(default)]
@@ -94,13 +100,13 @@ pub struct Layer {
     /// A child's options within its parent's stack layout, parsed on demand.
     #[serde(default)]
     pub flex_item: Raw,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_string")]
     pub max_size: Option<String>,
     /// Sketch 2025+: 0 the default for the kind of layer, 1 clips its content, 2 does not.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub clipping_behavior: Option<i64>,
     /// The shared layer or text style the layer uses.
-    #[serde(rename = "sharedStyleID", default)]
+    #[serde(rename = "sharedStyleID", default, deserialize_with = "lenient::opt_string")]
     pub shared_style_id: Option<String>,
     /// On a variant set: its properties and their values (`[VariantProperty]`).
     #[serde(default)]
@@ -109,10 +115,10 @@ pub struct Layer {
     #[serde(default)]
     pub variant_specs: Raw,
     /// Symbol instance scale factor (Sketch 69+).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_f64")]
     pub scale: Option<f64>,
     /// Sketch resizing bitmask; a cleared bit pins that edge/dimension. 63 = fully flexible.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub resizing_constraint: Option<i64>,
 
     #[serde(default)]
@@ -131,16 +137,8 @@ pub struct Layer {
     #[serde(default)]
     pub background_color: Raw,
 
-    #[serde(default, deserialize_with = "null_as_empty")]
+    #[serde(default, deserialize_with = "lenient::objects")]
     pub layers: Vec<Layer>,
-}
-
-fn null_as_empty<'de, D, T>(de: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Ok(Option::<Vec<T>>::deserialize(de)?.unwrap_or_default())
 }
 
 /// A container's stack layout (Sketch 2025+). Enum values were checked against the frames
@@ -175,7 +173,7 @@ pub struct FlexItem {
 /// Reference to another file inside the archive, e.g. `{"_ref": "pages/<uuid>"}`.
 #[derive(Debug, Deserialize)]
 pub struct FileRef {
-    #[serde(rename = "_ref", default)]
+    #[serde(rename = "_ref", default, deserialize_with = "lenient::string")]
     pub reference: String,
 }
 
@@ -299,13 +297,14 @@ pub struct FontReference {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveDocument {
-    #[serde(rename = "do_objectID", default)]
+    #[serde(rename = "do_objectID", default, deserialize_with = "lenient::opt_string")]
     pub object_id: Option<String>,
-    #[serde(default)]
+    // Lists are decoded entry by entry: a malformed entry is dropped, not the document.
+    #[serde(default, deserialize_with = "lenient::entries")]
     pub pages: Vec<FileRef>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::entries")]
     pub foreign_symbols: Vec<ForeignSymbol>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::entries")]
     pub foreign_variant_sets: Vec<ForeignVariantSet>,
     // Design tokens, kept raw and parsed leniently so a malformed entry cannot stop the
     // document from loading (see `tokens::Tokens::build`).
@@ -321,7 +320,7 @@ pub struct ArchiveDocument {
     pub foreign_layer_styles: Raw,
     #[serde(default)]
     pub foreign_text_styles: Raw,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::entries")]
     pub font_references: Vec<FontReference>,
 }
 
@@ -354,7 +353,7 @@ pub struct InlineDocument {
     pub object_id: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::objects")]
     pub pages: Vec<Layer>,
 }
 

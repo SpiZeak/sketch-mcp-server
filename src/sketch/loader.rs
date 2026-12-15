@@ -282,7 +282,11 @@ fn load_container(mut c: impl Container, source: Source, name: Option<String>) -
             tracing::warn!("document.json references missing page {entry}");
             continue;
         };
-        pages.push(parse::<Layer>(&bytes, entry)?);
+        // A page that cannot be read is left out rather than failing the document.
+        match parse::<Layer>(&bytes, entry) {
+            Ok(page) => pages.push(page),
+            Err(e) => tracing::warn!("skipping page {entry}: {e:#}"),
+        }
     }
 
     let font_refs = document

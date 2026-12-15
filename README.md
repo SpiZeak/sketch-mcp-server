@@ -240,7 +240,11 @@ Measured on a document with 74 MB of JSON (26k layers):
 | **Rust** | **~190 ms** | **84 MiB** |
 
 Layer trees are decoded into typed structs. Bulky fields (`style`, `attributedString`,
-`points`, overrides) stay as raw JSON until a tool needs them. A text-heavy 750×1624
+`points`, overrides) stay as raw JSON until a tool needs them. Decoding is lenient: a value of
+the wrong type falls back to its default, an entry that cannot be read is dropped, and an
+unreadable page is skipped, so one odd value written by a plugin or script cannot make a file
+unreadable. `tests/robustness.rs` checks this on mutated documents (`SKETCH_FUZZ_CASES` runs
+more cases). A text-heavy 750×1624
 artboard renders to PNG in about 60 ms.
 
 ## Development
