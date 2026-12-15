@@ -227,9 +227,12 @@ pub struct Border {
     pub sides: Option<BorderSides>,
 }
 
-/// Per-side border thicknesses (`MSImmutableStyleBorderSides`). Sketch's own documentation
-/// describes custom sides as one thickness per side, 0 turning a side off; the file format
-/// is not published, so the insets are read as those thicknesses.
+/// Per-side border thicknesses (`MSImmutableStyleBorderSides`). The file format is not
+/// published, so the insets are read as Sketch's plugin API (2026.1) and help describe a
+/// border's `sides`: one thickness per side in points, 0 turning a side off, and the
+/// border's `thickness` being the largest side when the sides are reset. Every file seen so
+/// far has a thickness of 1, so absolute values and multiples of `thickness` cannot be told
+/// apart; absolute values follow the API.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BorderSides {

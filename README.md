@@ -206,8 +206,8 @@ The tools report this as follows:
   `{"set": "Button", "properties": {"Type": "Primary", "Size": "Medium"}}`.
 - **Tints:** fills that are tints are marked `"tint": true`.
 - **Per-side borders:** borders report `sides` with a thickness per side. Sketch has not
-  published this part of the file format; the values are read as per-side thicknesses, which
-  matches Sketch's documentation of custom border sides (0 turns a side off).
+  published this part of the file format; the values are read the way Sketch's plugin API
+  (2026.1) describes a border's `sides`: a thickness per side, where 0 turns a side off.
 
 ## Migrating from 1.x
 
