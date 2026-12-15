@@ -103,12 +103,13 @@ async fn full_workflow_with_rmcp_client() {
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
     names.sort();
-    assert_eq!(names.len(), 17, "{names:?}");
+    assert_eq!(names.len(), 18, "{names:?}");
     for expected in [
         "loadSketchByPath",
         "getNodeInfo",
         "renderNodeAsBase64",
         "getSymbolInstanceStyles",
+        "getDesignTokens",
     ] {
         assert!(names.iter().any(|n| n == expected), "missing {expected}");
     }
@@ -161,6 +162,27 @@ async fn full_workflow_with_rmcp_client() {
         .await
         .unwrap();
     assert!(svg.content[1].as_text().unwrap().text.starts_with("<svg"));
+
+    // A Sketch 2025 document: design tokens and frames.
+    let modern = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/modern");
+    let loaded = client
+        .call_tool(call("loadSketchByPath", json!({"path": modern})))
+        .await
+        .unwrap();
+    assert_eq!(text(&loaded, 0)["designTokens"]["swatches"], 2);
+    let tokens = client
+        .call_tool(call(
+            "getDesignTokens",
+            json!({"type": "swatches", "nameContains": "brand"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(text(&tokens, 0)["swatches"][0]["name"], "Brand/Primary");
+    let frames = client
+        .call_tool(call("listNodes", json!({"type": "frame"})))
+        .await
+        .unwrap();
+    assert_eq!(text(&frames, 0)["nodes"][0]["kind"], "frame");
 
     let missing = client
         .call_tool(call("getNodePosition", json!({"nodeId": "missing"})))

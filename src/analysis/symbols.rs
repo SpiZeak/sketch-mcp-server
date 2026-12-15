@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use super::node::{master_ref, node_info, node_style, overrides_json};
+use super::tokens::{name_swatches, variant_json};
 use super::{QueryResult, id_value};
 use crate::sketch::document::{Document, NodeIdx};
 
@@ -24,6 +25,9 @@ pub fn symbol_masters(doc: &Document, limit: usize, offset: usize) -> Value {
             });
             if let Some(f) = doc.foreign_masters.iter().find(|f| f.root == i) {
                 v["library"] = json!(f.library.clone().unwrap_or_else(|| "unknown".into()));
+            }
+            if let Some(variant) = variant_json(doc, i) {
+                v["variant"] = variant;
             }
             v
         })
@@ -65,6 +69,9 @@ pub fn symbol_instances(doc: &Document, symbol_id: Option<&str>, limit: usize, o
             });
             if let Some(m) = doc.master_for_symbol(&sid) {
                 v["masterName"] = json!(doc.node(m).name());
+                if let Some(variant) = variant_json(doc, m) {
+                    v["variant"] = variant;
+                }
             }
             v
         })
@@ -95,5 +102,6 @@ pub fn symbol_instance_styles(doc: &Document, idx: NodeIdx) -> QueryResult {
     } else {
         v["master"] = Value::Null;
     }
+    name_swatches(doc, &mut v);
     Ok(v)
 }

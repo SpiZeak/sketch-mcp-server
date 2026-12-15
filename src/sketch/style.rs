@@ -24,6 +24,9 @@ pub struct Color {
     pub green: f64,
     pub blue: f64,
     pub alpha: f64,
+    /// The colour variable this colour comes from (`swatchID`), as a UUID.
+    #[serde(rename = "swatchID", deserialize_with = "uuid_or_none")]
+    pub swatch: Option<u128>,
 }
 
 impl Default for Color {
@@ -33,8 +36,28 @@ impl Default for Color {
             green: 0.0,
             blue: 0.0,
             alpha: 1.0,
+            swatch: None,
         }
     }
+}
+
+/// Parses `8-4-4-4-12` hex UUIDs (any case); anything else is `None`.
+pub fn parse_uuid(s: &str) -> Option<u128> {
+    let hex: String = s.chars().filter(|c| *c != '-').collect();
+    (hex.len() == 32).then(|| u128::from_str_radix(&hex, 16).ok()).flatten()
+}
+
+/// A UUID in Sketch's form: upper case, hyphenated.
+pub fn format_uuid(id: u128) -> String {
+    let h = format!("{id:032X}");
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+fn uuid_or_none<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u128>, D::Error> {
+    Ok(Option::<Value>::deserialize(de)?
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(parse_uuid))
 }
 
 fn channel(v: f64) -> u8 {
@@ -62,9 +85,15 @@ impl Color {
         format!("#{r:02x}{g:02x}{b:02x}")
     }
 
+    /// `hex` and `rgba`, plus `swatchID` when the colour comes from a colour variable; the
+    /// analysis layer replaces that id with the variable's name.
     pub fn to_json(&self) -> Value {
         let (r, g, b) = self.rgb8();
-        json!({"hex": self.hex(), "rgba": {"r": r, "g": g, "b": b, "a": self.alpha}})
+        let mut v = json!({"hex": self.hex(), "rgba": {"r": r, "g": g, "b": b, "a": self.alpha}});
+        if let Some(id) = self.swatch {
+            v["swatchID"] = json!(format_uuid(id));
+        }
+        v
     }
 }
 
@@ -159,11 +188,20 @@ pub struct Fill {
     /// 0 tile, 1 fill, 2 stretch, 3 fit.
     #[serde(default)]
     pub pattern_fill_type: i64,
+    /// Sketch 2025+: 1 marks a tint, which recolours the layer's contents instead of
+    /// painting it; 0 is an ordinary fill. Older files leave it out, and there a fill on a
+    /// group, symbol master or instance is a tint.
+    #[serde(default)]
+    pub layering_type: Option<i64>,
 }
 
 impl Fill {
     pub fn opacity(&self) -> f64 {
         self.context_settings.as_ref().and_then(|c| c.opacity).unwrap_or(1.0)
+    }
+
+    pub fn is_tint(&self) -> bool {
+        self.layering_type == Some(1)
     }
 }
 
@@ -184,6 +222,29 @@ pub struct Border {
     pub position: i64,
     #[serde(default)]
     pub thickness: Option<f64>,
+    /// Per-side borders (Sketch 2025+) on rectangular layers.
+    #[serde(default)]
+    pub sides: Option<BorderSides>,
+}
+
+/// Per-side border thicknesses (`MSImmutableStyleBorderSides`). Sketch's own documentation
+/// describes custom sides as one thickness per side, 0 turning a side off; the file format
+/// is not published, so the insets are read as those thicknesses.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BorderSides {
+    pub top_inset: f64,
+    pub right_inset: f64,
+    pub bottom_inset: f64,
+    pub left_inset: f64,
+}
+
+impl BorderSides {
+    /// Thicknesses as `[top, right, bottom, left]`.
+    pub fn widths(&self) -> [f64; 4] {
+        [self.top_inset, self.right_inset, self.bottom_inset, self.left_inset]
+            .map(|w| if w.is_finite() { w.max(0.0) } else { 0.0 })
+    }
 }
 
 impl Border {
@@ -264,13 +325,54 @@ pub struct Style {
     pub shadows: Vec<Shadow>,
     pub inner_shadows: Vec<Shadow>,
     pub blur: Option<Blur>,
+    /// Sketch 2025+ keeps blurs in a list; older files use `blur`.
+    pub blurs: Vec<Blur>,
     pub context_settings: Option<ContextSettings>,
     pub border_options: Option<BorderOptions>,
     pub text_style: Option<TextStyle>,
     pub winding_rule: i64,
+    /// Corner radii of a frame or symbol master (Sketch 2025+): `{"radii": [tl, tr, br, bl]}`.
+    /// Kept as JSON so an unexpected shape cannot discard the rest of the style.
+    pub corners: Option<Value>,
 }
 
 impl Style {
+    /// `style.corners` radii as four corners; `None` when absent, malformed or all zero.
+    pub fn corner_radii(&self) -> Option<[f64; 4]> {
+        let radii: Vec<f64> = self
+            .corners
+            .as_ref()?
+            .get("radii")?
+            .as_array()?
+            .iter()
+            .map(|r| r.as_f64().filter(|r| r.is_finite()).unwrap_or(0.0).max(0.0))
+            .collect();
+        let radii = match *radii.as_slice() {
+            [r] => [r; 4],
+            [a, b, c, d] => [a, b, c, d],
+            _ => return None,
+        };
+        radii.iter().any(|r| *r > 0.0).then_some(radii)
+    }
+
+    /// Corner smoothing (0..1) when `style.corners` asks for smooth corners (`style: 1`).
+    pub fn corner_smoothing(&self) -> Option<f64> {
+        let corners = self.corners.as_ref()?;
+        if corners.get("style")?.as_i64()? != 1 {
+            return None;
+        }
+        let s = corners.get("smoothing").and_then(Value::as_f64).unwrap_or(0.6);
+        (s.is_finite() && s > 0.0).then_some(s.min(1.0))
+    }
+
+    /// The layer's blur: the first enabled entry of `blurs`, else the legacy `blur`.
+    pub fn layer_blur(&self) -> Option<&Blur> {
+        self.blurs
+            .iter()
+            .find(|b| b.is_enabled)
+            .or(self.blur.as_ref().filter(|b| b.is_enabled))
+    }
+
     pub fn opacity(&self) -> f64 {
         self.context_settings.as_ref().and_then(|c| c.opacity).unwrap_or(1.0)
     }
@@ -284,7 +386,12 @@ impl Style {
     }
 
     pub fn to_json(&self) -> Value {
-        let blur = self.blur.clone().unwrap_or_default();
+        let blur = self
+            .layer_blur()
+            .or(self.blurs.first())
+            .or(self.blur.as_ref())
+            .cloned()
+            .unwrap_or_default();
         let mut out = json!({
             "fills": self.enabled_fills().map(|f| {
                 let mut v = json!({
@@ -294,6 +401,9 @@ impl Style {
                 });
                 if f.fill_type == 1 && let Some(g) = &f.gradient {
                     v["gradient"] = g.to_json();
+                }
+                if f.is_tint() {
+                    v["tint"] = json!(true);
                 }
                 v
             }).collect::<Vec<_>>(),
@@ -306,6 +416,10 @@ impl Style {
                 });
                 if b.fill_type == 1 && let Some(g) = &b.gradient {
                     v["gradient"] = g.to_json();
+                }
+                if let Some(sides) = &b.sides {
+                    let [top, right, bottom, left] = sides.widths();
+                    v["sides"] = json!({"top": top, "right": right, "bottom": bottom, "left": left});
                 }
                 v
             }).collect::<Vec<_>>(),
@@ -324,6 +438,9 @@ impl Style {
             .filter(|d| !d.is_empty())
         {
             out["dashPattern"] = json!(dash);
+        }
+        if let Some(radii) = self.corner_radii() {
+            out["cornerRadii"] = json!(radii);
         }
         out
     }
@@ -627,6 +744,28 @@ mod tests {
     use super::*;
     use serde_json::value::RawValue;
 
+    #[test]
+    fn corner_radii_from_style_corners() {
+        let radii = |corners: &str| {
+            parse_raw::<Style>(&raw(&format!(
+                r#"{{"fills": [{{"isEnabled": true}}], "corners": {corners}}}"#
+            )))
+            .corner_radii()
+        };
+        assert_eq!(radii(r#"{"radii": [4, 4, 0, 2]}"#), Some([4.0, 4.0, 0.0, 2.0]));
+        assert_eq!(radii(r#"{"radii": [6]}"#), Some([6.0; 4]));
+        assert_eq!(radii(r#"{"radii": []}"#), None);
+        assert_eq!(radii(r#"{"radii": [0, 0, 0, 0]}"#), None);
+        assert_eq!(radii("null"), None);
+        let malformed = parse_raw::<Style>(&raw(r#"{"fills": [{"isEnabled": true}], "corners": {"radii": "x"}}"#));
+        assert_eq!(malformed.corner_radii(), None);
+        assert_eq!(
+            malformed.fills.len(),
+            1,
+            "a malformed corners value keeps the rest of the style"
+        );
+    }
+
     fn raw(s: &str) -> Raw {
         Some(RawValue::from_string(s.to_string()).unwrap())
     }
@@ -637,11 +776,23 @@ mod tests {
             red: 1.0,
             green: 0.5,
             blue: 0.0,
-            alpha: 1.0,
+            ..Color::default()
         };
         assert_eq!(c.hex(), "#ff8000");
         let c = Color { alpha: 0.5, ..c };
         assert_eq!(c.hex(), "#ff800080");
+    }
+
+    #[test]
+    fn colours_keep_their_swatch_reference() {
+        let c: Color = serde_json::from_str(
+            r#"{"red": 1, "green": 1, "blue": 1, "alpha": 1, "swatchID": "9a2130e1-239d-413e-960f-587cf6e4cd45"}"#,
+        )
+        .unwrap();
+        assert_eq!(c.to_json()["swatchID"], "9A2130E1-239D-413E-960F-587CF6E4CD45");
+        let c: Color = serde_json::from_str(r#"{"red": 1, "swatchID": "not-a-uuid"}"#).unwrap();
+        assert!(c.swatch.is_none());
+        assert_eq!(parse_uuid("00000000-0000-0000-0000-00000000000A"), Some(10));
     }
 
     #[test]

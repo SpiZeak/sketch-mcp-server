@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use resvg::usvg::{self, FontKey, fontdb};
 
 use crate::sketch::document::Document;
-use crate::sketch::loader::AssetReader;
+use crate::sketch::loader::{self, AssetReader};
 
 /// Preferred fallback families, most useful first: CJK (common in Sketch files), general
 /// sans, then emoji and symbols.
@@ -127,34 +127,52 @@ impl FontSet {
     }
 }
 
+/// Extra font folders, separated like `PATH` entries.
+pub(crate) const FONT_DIRS_ENV: &str = "SKETCH_MCP_FONT_DIRS";
+
 static SYSTEM_FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
+    if let Some(dirs) = std::env::var_os(FONT_DIRS_ENV) {
+        for dir in std::env::split_paths(&dirs) {
+            db.load_fonts_dir(dir);
+        }
+    }
     tracing::debug!("loaded {} system font faces", db.len());
     Arc::new(db)
 });
 
 static SYSTEM_SET: LazyLock<Arc<FontSet>> = LazyLock::new(|| Arc::new(FontSet::new((**SYSTEM_FONTS).clone())));
 
-/// System fonts plus the fonts embedded in the document, built on first use.
+/// System fonts plus the fonts embedded in the document and in its libraries' `.sketch`
+/// files next to it (see [`loader::sibling_libraries`]), built on first use.
 pub(crate) fn document_fonts(doc: &Document) -> Arc<FontSet> {
     doc.fonts
         .get_or_init(|| {
-            if doc.font_refs.is_empty() {
+            let libraries = loader::sibling_libraries(doc);
+            if doc.font_refs.is_empty() && libraries.is_empty() {
                 return SYSTEM_SET.clone();
             }
             let mut db = (**SYSTEM_FONTS).clone();
-            match AssetReader::open(&doc.source) {
-                Ok(mut reader) => {
-                    for r in &doc.font_refs {
-                        match reader.read(r) {
-                            Ok(Some(bytes)) => db.load_font_data(bytes),
-                            Ok(None) => tracing::debug!("embedded font {r} missing"),
-                            Err(e) => tracing::warn!("failed to read embedded font {r}: {e:#}"),
+            if !doc.font_refs.is_empty() {
+                match AssetReader::open(&doc.source) {
+                    Ok(mut reader) => {
+                        for r in &doc.font_refs {
+                            match reader.read(r) {
+                                Ok(Some(bytes)) => db.load_font_data(bytes),
+                                Ok(None) => tracing::debug!("embedded font {r} missing"),
+                                Err(e) => tracing::warn!("failed to read embedded font {r}: {e:#}"),
+                            }
                         }
                     }
+                    Err(e) => tracing::warn!("cannot read embedded fonts: {e:#}"),
                 }
-                Err(e) => tracing::warn!("cannot read embedded fonts: {e:#}"),
+            }
+            for library in libraries {
+                match loader::archive_fonts(&library) {
+                    Ok(fonts) => fonts.into_iter().for_each(|bytes| db.load_font_data(bytes)),
+                    Err(e) => tracing::warn!("cannot read fonts from {}: {e:#}", library.display()),
+                }
             }
             Arc::new(FontSet::new(db))
         })
@@ -329,6 +347,37 @@ pub(crate) fn resolve_font(fonts: Option<&FontSet>, ps_name: &str) -> FontFace {
         italic,
         exact: false,
     }
+}
+
+/// Advance width of `text` at `size` in the installed face closest to `face`, from the
+/// font's horizontal metrics (no kerning or shaping). `None` when no face matches.
+pub(crate) fn advance_width(set: &FontSet, face: &FontFace, text: &str, size: f64) -> Option<f64> {
+    use skrifa::MetadataProvider;
+    use skrifa::instance::{LocationRef, Size};
+
+    let families = [fontdb::Family::Name(&face.family)];
+    let id = set.db.query(&fontdb::Query {
+        families: &families,
+        weight: fontdb::Weight(face.weight),
+        stretch: fontdb::Stretch::Normal,
+        style: if face.italic {
+            fontdb::Style::Italic
+        } else {
+            fontdb::Style::Normal
+        },
+    })?;
+    set.db
+        .with_face_data(id, |data, index| {
+            let font = skrifa::FontRef::from_index(data, index).ok()?;
+            let charmap = font.charmap();
+            let metrics = font.glyph_metrics(Size::new(size as f32), LocationRef::default());
+            let width: f32 = text
+                .chars()
+                .map(|c| metrics.advance_width(charmap.map(c).unwrap_or_default()).unwrap_or(0.0))
+                .sum();
+            Some(f64::from(width))
+        })
+        .flatten()
 }
 
 pub(crate) fn has_cjk(text: &str) -> bool {

@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 
 use super::document::{Document, DocumentParts, ForeignInput, Source};
 use super::raw::{ArchiveDocument, InlineConfig, Layer, Meta};
+use super::tokens::Tokens;
 
 /// Largest JSON entry we will decompress (guards against zip bombs).
 const MAX_JSON_ENTRY_BYTES: u64 = 1 << 30;
@@ -68,6 +69,7 @@ fn load_json_bytes(bytes: &[u8], fallback_name: Option<String>) -> Result<Docume
             meta: None,
             source: Source::Inline,
             font_refs: vec![],
+            tokens: Tokens::default(),
         }));
     }
     Err(anyhow!(config_err)
@@ -84,6 +86,7 @@ fn from_inline(config: InlineConfig, fallback_name: Option<String>) -> Document 
         meta: config.meta,
         source: Source::Inline,
         font_refs: vec![],
+        tokens: Tokens::default(),
     })
 }
 
@@ -185,6 +188,54 @@ fn load_directory(path: &Path) -> Result<Document> {
     )
 }
 
+/// Fonts embedded in a `.sketch` archive (its `fonts/<hash>` entries).
+pub fn archive_fonts(path: &Path) -> Result<Vec<Vec<u8>>> {
+    let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
+    let zip = zip::ZipArchive::new(BufReader::new(file))
+        .with_context(|| format!("{} is not a valid Sketch archive", path.display()))?;
+    let names: Vec<String> = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .filter(|n| n.starts_with("fonts/") && is_safe_asset_ref(n))
+        .map(std::borrow::Cow::into_owned)
+        .collect();
+    let mut container = ZipContainer(zip);
+    let mut fonts = Vec::new();
+    for name in &names {
+        if let Some(bytes) = container.read(name, MAX_ASSET_BYTES)? {
+            fonts.push(bytes);
+        }
+    }
+    Ok(fonts)
+}
+
+/// `.sketch` files next to the document that are named after a library its symbols come
+/// from, e.g. `Design System.sketch` for symbols from the library "Design System".
+pub fn sibling_libraries(doc: &Document) -> Vec<PathBuf> {
+    let dir = match &doc.source {
+        Source::Archive(path) => path.parent(),
+        Source::Directory(path) => path.parent(),
+        Source::Inline => None,
+    };
+    let Some(dir) = dir else {
+        return vec![];
+    };
+    let mut names: Vec<&str> = doc
+        .foreign_masters
+        .iter()
+        .filter_map(|f| f.library.as_deref())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+        .into_iter()
+        // The name comes from the file, so it must stay a plain file name in `dir`.
+        .filter(|n| !n.is_empty() && is_safe_asset_ref(n) && Path::new(n).components().count() == 1)
+        .map(|n| dir.join(format!("{n}.sketch")))
+        .filter(|p| p.is_file())
+        .collect()
+}
+
 fn parse<T: DeserializeOwned>(bytes: &[u8], name: &str) -> Result<T> {
     serde_json::from_slice(bytes).with_context(|| format!("Failed to parse {name}"))
 }
@@ -242,21 +293,40 @@ fn load_container(mut c: impl Container, source: Source, name: Option<String>) -
         .filter(|r| is_safe_asset_ref(r))
         .collect();
 
+    let mut tokens = Tokens::from_document(&document);
+    let mut foreign: Vec<ForeignInput> = document
+        .foreign_symbols
+        .into_iter()
+        .map(|f| ForeignInput {
+            library: f.source_library_name,
+            variant_set: None,
+            master: f.symbol_master,
+        })
+        .collect();
+    for set in document.foreign_variant_sets {
+        tokens.add_variant_properties(&set.variant_set.variant_properties);
+        let set_name = set.variant_set.name;
+        for master in set.variant_set.layers {
+            if master.class.as_deref() != Some("symbolMaster") {
+                continue;
+            }
+            foreign.push(ForeignInput {
+                library: set.source_library_name.clone(),
+                variant_set: set_name.clone(),
+                master,
+            });
+        }
+    }
+
     Ok(Document::build(DocumentParts {
         id: document.object_id.unwrap_or_else(|| "doc".into()),
         name: name.unwrap_or_else(|| "Sketch".into()),
         pages,
-        foreign: document
-            .foreign_symbols
-            .into_iter()
-            .map(|f| ForeignInput {
-                library: f.source_library_name,
-                master: f.symbol_master,
-            })
-            .collect(),
+        foreign,
         meta,
         source,
         font_refs,
+        tokens,
     }))
 }
 
@@ -368,6 +438,75 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(doc.pages, [] as [u32; 0]);
         assert!(doc.find("S").is_none());
+    }
+
+    #[test]
+    fn loads_library_variant_sets() {
+        let dir = std::env::temp_dir().join(format!("sketch-mcp-variant-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pages")).unwrap();
+        std::fs::write(
+            dir.join("document.json"),
+            r#"{"pages": [{"_ref": "pages/P"}], "foreignVariantSets": [{
+                "sourceLibraryName": "Lib",
+                "originalVariantSet": {"_class": "group", "name": "Button", "layers": [
+                    {"_class": "symbolMaster", "do_objectID": "REMOTE-M", "symbolID": "REMOTE-S", "name": "Primary"}
+                ]},
+                "variantSet": {"_class": "group", "do_objectID": "SET", "name": "Button", "layers": [
+                    {"_class": "symbolMaster", "do_objectID": "M", "symbolID": "S", "name": "Primary"},
+                    {"_class": "text", "do_objectID": "NOT-A-MASTER", "name": "Label"}
+                ]}
+            }]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("pages/P.json"),
+            r#"{"_class": "page", "do_objectID": "P", "name": "Page", "layers": [
+                {"_class": "symbolInstance", "do_objectID": "I", "symbolID": "S", "name": "CTA"}
+            ]}"#,
+        )
+        .unwrap();
+        let doc = load_path(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(doc.foreign_masters.len(), 1);
+        let f = &doc.foreign_masters[0];
+        assert_eq!(f.library.as_deref(), Some("Lib"));
+        assert_eq!(f.variant_set.as_deref(), Some("Button"));
+        assert_eq!(doc.master_for_symbol("S"), doc.find("M"));
+        assert!(
+            doc.master_for_symbol("REMOTE-S").is_none(),
+            "library-side IDs are not loaded"
+        );
+        assert!(doc.find("NOT-A-MASTER").is_none());
+    }
+
+    #[test]
+    fn finds_library_files_next_to_the_document() {
+        let root = std::env::temp_dir().join(format!("sketch-mcp-lib-test-{}", std::process::id()));
+        let dir = root.join("doc");
+        std::fs::create_dir_all(dir.join("pages")).unwrap();
+        std::fs::write(root.join("Lib – Design System.sketch"), b"").unwrap();
+        std::fs::write(root.join("secret.sketch"), b"").unwrap();
+        let symbol = |library: &str, id: &str| {
+            format!(
+                r#"{{"sourceLibraryName": "{library}", "symbolMaster": {{"_class": "symbolMaster", "do_objectID": "{id}", "symbolID": "{id}"}}}}"#
+            )
+        };
+        std::fs::write(
+            dir.join("document.json"),
+            format!(
+                r#"{{"pages": [], "foreignSymbols": [{}, {}, {}, {}]}}"#,
+                symbol("Lib – Design System", "A"),
+                symbol("Lib – Design System", "B"),
+                symbol("../secret", "C"),
+                symbol("Missing", "D")
+            ),
+        )
+        .unwrap();
+        let doc = load_path(&dir).unwrap();
+        let found = sibling_libraries(&doc);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, vec![root.join("Lib – Design System.sketch")]);
     }
 
     #[test]

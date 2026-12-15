@@ -1,0 +1,64 @@
+{
+  "_class": "page",
+  "do_objectID": "A0000000-0000-4000-8000-000000000001",
+  "name": "Screens",
+  "frame": {"_class": "rect", "x": 0, "y": 0, "width": 0, "height": 0},
+  "layers": [
+    {"_class": "group", "do_objectID": "F0000000-0000-4000-8000-000000000001", "name": "Screen", "groupBehavior": 1, "clippingBehavior": 0,
+     "frame": {"_class": "rect", "x": 0, "y": 0, "width": 375, "height": 132},
+     "groupLayout": {"_class": "MSImmutableFlexGroupLayout", "flexDirection": 1, "justifyContent": 0, "alignItems": 0, "allGuttersGap": 8, "crossAxisGutterGap": 0, "wrappingEnabled": false},
+     "horizontalSizing": 0, "verticalSizing": 1, "minSize": "{0, 0}", "maxSize": "{0, 0}",
+     "leftPadding": 16, "rightPadding": 16, "topPadding": 16, "bottomPadding": 16,
+     "sharedStyleID": "57000000-0000-4000-8000-000000000002",
+     "style": {"_class": "style", "shadows": [], "innerShadows": [], "blurs": [],
+               "fills": [{"_class": "fill", "isEnabled": true, "fillType": 0, "layeringType": 0,
+                          "color": {"_class": "color", "alpha": 1, "blue": 1, "green": 1, "red": 1, "swatchID": "5A000000-0000-4000-8000-000000000002"}}],
+               "borders": [{"_class": "border", "isEnabled": true, "fillType": 0, "position": 1, "thickness": 1,
+                            "color": {"_class": "color", "alpha": 1, "blue": 0.2, "green": 0.2, "red": 0.8},
+                            "sides": {"_class": "MSImmutableStyleBorderSides", "leftInset": 0, "topInset": 0, "rightInset": 0, "bottomInset": 1}}]},
+     "layers": [
+       {"_class": "group", "do_objectID": "G0000000-0000-4000-8000-000000000001", "name": "Icon", "groupBehavior": 2, "clippingBehavior": 1,
+        "frame": {"_class": "rect", "x": 16, "y": 92, "width": 24, "height": 24},
+        "horizontalSizing": 0, "verticalSizing": 0,
+        "style": {"_class": "style", "borders": [], "shadows": [], "innerShadows": [], "blurs": [],
+                  "fills": [{"_class": "fill", "isEnabled": true, "fillType": 0, "layeringType": 1,
+                             "color": {"_class": "color", "alpha": 1, "blue": 0.254901960784314, "green": 0.137254901960784, "red": 0,
+                                       "swatchID": "5A000000-0000-4000-8000-000000000001"}}]},
+        "layers": [
+          {"_class": "oval", "do_objectID": "G0000000-0000-4000-8000-000000000002", "name": "Dot",
+           "frame": {"_class": "rect", "x": 0, "y": 0, "width": 24, "height": 24},
+           "style": {"_class": "style", "borders": [], "shadows": [], "innerShadows": [], "blurs": [],
+                     "fills": [{"_class": "fill", "isEnabled": true, "fillType": 0, "color": {"_class": "color", "alpha": 1, "blue": 0, "green": 1, "red": 0}}]}}
+        ]},
+       {"_class": "symbolInstance", "do_objectID": "I0000000-0000-4000-8000-000000000001", "name": "Buy Button",
+        "symbolID": "B5000000-0000-4000-8000-000000000001",
+        "frame": {"_class": "rect", "x": 16, "y": 44, "width": 61, "height": 40},
+        "horizontalSizing": 1, "verticalSizing": 1,
+        "overrideValues": [{"_class": "overrideValue", "overrideName": "BT000000-0000-4000-8000-000000000001_stringValue", "value": "Buy"}]},
+       {"_class": "text", "do_objectID": "T0000000-0000-4000-8000-000000000001", "name": "Title",
+        "sharedStyleID": "57000000-0000-4000-8000-000000000001", "horizontalSizing": 2, "verticalSizing": 1,
+        "frame": {"_class": "rect", "x": 16, "y": 16, "width": 343, "height": 20},
+        "attributedString": {"_class": "attributedString", "string": "Hello", "attributes": [
+          {"_class": "stringAttribute", "location": 0, "length": 5, "attributes": {
+            "MSAttributedStringFontAttribute": {"_class": "fontDescriptor", "attributes": {"name": "OpenSans-Regular", "size": 14}},
+            "MSAttributedStringColorAttribute": {"_class": "color", "alpha": 1, "blue": 0.254901960784314, "green": 0.137254901960784, "red": 0,
+                                                 "swatchID": "5A000000-0000-4000-8000-000000000001"},
+            "paragraphStyle": {"_class": "paragraphStyle", "alignment": 0, "maximumLineHeight": 20, "minimumLineHeight": 20}}}]}}
+     ]},
+    {"_class": "group", "do_objectID": "V0000000-0000-4000-8000-000000000001", "name": "Badge", "groupBehavior": 3,
+     "groupLayout": {"_class": "MSImmutableSectionGroupLayout"},
+     "frame": {"_class": "rect", "x": 500, "y": 0, "width": 200, "height": 100},
+     "variantProperties": [
+       {"_class": "variantProperty", "do_objectID": "VP000000-0000-4000-8000-000000000001", "name": "State", "values": [
+         {"_class": "variantPropertyValue", "do_objectID": "VV000000-0000-4000-8000-000000000001", "name": "Default"},
+         {"_class": "variantPropertyValue", "do_objectID": "VV000000-0000-4000-8000-000000000002", "name": "Active"}]}
+     ],
+     "layers": [
+       {"_class": "symbolMaster", "do_objectID": "VM000000-0000-4000-8000-000000000001", "symbolID": "V5000000-0000-4000-8000-000000000001",
+        "name": "Default", "groupBehavior": 1,
+        "frame": {"_class": "rect", "x": 20, "y": 20, "width": 60, "height": 24},
+        "variantSpecs": {"VP000000-0000-4000-8000-000000000001": "VV000000-0000-4000-8000-000000000001"},
+        "layers": []}
+     ]}
+  ]
+}

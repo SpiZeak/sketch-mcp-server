@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use super::raw::{Frame, Layer, Meta};
+use super::tokens::Tokens;
 
 pub type NodeIdx = u32;
 
@@ -67,6 +68,8 @@ pub enum Source {
 pub struct ForeignMaster {
     pub root: NodeIdx,
     pub library: Option<String>,
+    /// Name of the library variant set (e.g. `"Button"`) the master is a variant of.
+    pub variant_set: Option<String>,
 }
 
 #[derive(Debug)]
@@ -76,10 +79,13 @@ pub struct Document {
     pub nodes: Vec<Node>,
     /// Root node of each page, in document order.
     pub pages: Vec<NodeIdx>,
-    /// Library symbol masters copied into the document (`foreignSymbols`).
+    /// Library symbol masters copied into the document (`foreignSymbols` and the variants
+    /// in `foreignVariantSets`).
     pub foreign_masters: Vec<ForeignMaster>,
     pub meta: Option<Meta>,
     pub source: Source,
+    /// Colour variables, shared styles and variant properties.
+    pub tokens: Tokens,
     /// Archive paths of embedded fonts (`fonts/<hash>`).
     pub font_refs: Vec<String>,
     /// Number of layers whose id was already taken by an earlier layer.
@@ -93,6 +99,7 @@ pub struct Document {
 
 pub struct ForeignInput {
     pub library: Option<String>,
+    pub variant_set: Option<String>,
     pub master: Layer,
 }
 
@@ -104,6 +111,7 @@ pub struct DocumentParts {
     pub meta: Option<Meta>,
     pub source: Source,
     pub font_refs: Vec<String>,
+    pub tokens: Tokens,
 }
 
 impl Document {
@@ -116,6 +124,7 @@ impl Document {
             foreign_masters: Vec::with_capacity(parts.foreign.len()),
             meta: parts.meta,
             source: parts.source,
+            tokens: parts.tokens,
             font_refs: parts.font_refs,
             duplicate_ids: 0,
             page_nodes_end: 0,
@@ -133,7 +142,14 @@ impl Document {
             doc.foreign_masters.push(ForeignMaster {
                 root,
                 library: foreign.library,
+                variant_set: foreign.variant_set,
             });
+        }
+        // Variant sets drawn on pages define their properties on the set's group.
+        for node in &doc.nodes {
+            if node.layer.variant_properties.is_some() {
+                doc.tokens.add_variant_properties(&node.layer.variant_properties);
+            }
         }
         // Local masters take precedence over library copies with the same symbolID.
         for (idx, node) in doc.nodes.iter().enumerate() {
@@ -300,6 +316,7 @@ mod tests {
             meta: None,
             source: Source::Inline,
             font_refs: vec![],
+            tokens: Tokens::default(),
         })
     }
 

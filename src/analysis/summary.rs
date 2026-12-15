@@ -39,7 +39,12 @@ struct StyleCounts {
 fn group_key(doc: &Document, idx: NodeIdx, by: GroupBy) -> String {
     let node = doc.node(idx);
     match by {
-        GroupBy::Type => node.class().to_string(),
+        // Frames, graphics, variant sets and sections are counted apart from plain groups;
+        // symbol masters stay symbol masters, whatever kind of container they are.
+        GroupBy::Type => match node.class() {
+            "group" => super::layout::distinct_kind(doc, idx).unwrap_or("group").to_string(),
+            class => class.to_string(),
+        },
         GroupBy::Style => {
             if node.layer.style.is_none() {
                 return "no-style".into();

@@ -5,13 +5,13 @@ use std::fmt::Write;
 
 use serde_json::Value;
 
-use super::geometry::{self, n};
+use super::geometry::n;
 use super::paint::solid_rect;
-use super::{Ctx, MAX_SYMBOL_DEPTH};
+use super::{Ctx, MAX_SYMBOL_DEPTH, is_frame};
 use crate::analysis;
 use crate::sketch::document::{Document, NodeIdx};
 use crate::sketch::raw::Frame;
-use crate::sketch::style;
+use crate::sketch::style::{self, Color, Style};
 
 /// Override values keyed by (layer path relative to the current master, property).
 #[derive(Debug, Default, Clone)]
@@ -43,9 +43,55 @@ impl Overrides {
     pub(super) fn get(&self, id: &str, prop: &str) -> Option<&Value> {
         self.0.get(&(id.to_string(), prop.to_string()))
     }
+
+    /// A 0/1 or boolean override such as `isVisible`.
+    pub(super) fn get_bool(&self, id: &str, prop: &str) -> Option<bool> {
+        match self.get(id, prop)? {
+            Value::Bool(b) => Some(*b),
+            Value::Number(v) => v.as_f64().map(|v| v != 0.0),
+            _ => None,
+        }
+    }
+
+    pub(super) fn get_i64(&self, id: &str, prop: &str) -> Option<i64> {
+        self.get(id, prop)?.as_i64()
+    }
+
+    pub(super) fn get_color(&self, id: &str, prop: &str) -> Option<Color> {
+        match self.get(id, prop)? {
+            v @ Value::Object(_) => serde_json::from_value(v.clone()).ok(),
+            _ => None,
+        }
+    }
+
+    /// Overrides of the layer `id` itself, as `(property, value)`.
+    pub(super) fn of_layer<'a>(&'a self, id: &'a str) -> impl Iterator<Item = (&'a str, &'a Value)> + 'a {
+        self.0
+            .iter()
+            .filter(move |((path, _), _)| path == id)
+            .map(|((_, prop), v)| (prop.as_str(), v))
+    }
+
+    /// Whether any override targets the layer `id` or a layer inside a symbol nested there.
+    pub(super) fn targets(&self, id: &str) -> bool {
+        self.0.keys().any(|(path, _)| path.split('/').next() == Some(id))
+    }
 }
 
 impl Ctx<'_> {
+    /// The master an instance shows, after any `symbolID` override.
+    pub(super) fn instance_master(&self, idx: NodeIdx, ov: &Overrides) -> Option<NodeIdx> {
+        let node = self.doc.node(idx);
+        let symbol_id = match node.id_str().and_then(|id| ov.get(id, "symbolID")) {
+            Some(Value::String(s)) => s.as_str(),
+            _ => node.layer.symbol_id.as_deref().unwrap_or(""),
+        };
+        if symbol_id.is_empty() {
+            return None;
+        }
+        self.doc.master_for_symbol(symbol_id)
+    }
+
     pub(super) fn emit_instance(&mut self, idx: NodeIdx, f: Frame, ov: &Overrides, out: &mut String) {
         let doc = self.doc;
         let node = doc.node(idx);
@@ -84,10 +130,11 @@ impl Ctx<'_> {
         let inner = Overrides::from_instance(doc, idx).with_outer(ov, id);
         let mf = doc.node(master).frame();
         let master_layer = &doc.node(master).layer;
+        let mut body = String::new();
         if master_layer.include_background_color_in_instance
             && let Some(bg) = analysis::background_color(doc, master)
         {
-            out.push_str(&solid_rect(f, &bg));
+            body.push_str(&solid_rect(f, &bg));
         }
         // A scaled instance lays the master out at size/scale, then scales the result up.
         let scale = node.layer.scale.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
@@ -103,12 +150,47 @@ impl Ctx<'_> {
         );
         self.active_masters.pop();
         self.symbol_depth -= 1;
-        if !kids.is_empty() {
-            if scale != 1.0 {
-                kids = format!(r#"<g transform="scale({})">{kids}</g>"#, n(scale));
-            }
-            let clip = self.clip_path(&geometry::rect_path(f, [0.0; 4]), "nonzero", "");
-            let _ = write!(out, r#"<g clip-path="url(#{clip})">{kids}</g>"#);
+        if !kids.is_empty() && scale != 1.0 {
+            kids = format!(r#"<g transform="scale({})">{kids}</g>"#, n(scale));
+        }
+        // A frame master's own fills, borders and corners are part of every instance.
+        let master_node = doc.node(master);
+        let master_style = if is_frame(&master_node.layer, master_node.class()) {
+            analysis::node_style(doc, master)
+        } else {
+            Style::default()
+        };
+        let clip = super::clips_content(&master_node.layer, true);
+        self.emit_frame(&master_style, f, &kids, clip, &mut body);
+        // The instance's tint replaces the master's. An enclosing instance's override wins,
+        // then the instance's own override (Sketch keys it by the instance's own id), then
+        // its tint fill.
+        let tint = ov
+            .get_color(id, "fillColor")
+            .or_else(|| inner.get_color(id, "fillColor"))
+            .map(|c| (c, 1.0))
+            .or_else(|| own_tint(doc, idx))
+            .or_else(|| own_tint(doc, master));
+        match tint {
+            Some((color, opacity)) if !body.is_empty() => out.push_str(&self.tinted(&body, color, opacity, f)),
+            _ => out.push_str(&body),
         }
     }
+}
+
+/// The tint a group, symbol master or instance applies to its contents: a fill marked as a
+/// tint, or in files older than Sketch 2025 (no `groupBehavior`), any solid fill on a group
+/// or master. Any solid fill on an instance is a tint.
+pub(super) fn own_tint(doc: &Document, idx: NodeIdx) -> Option<(Color, f64)> {
+    let node = doc.node(idx);
+    let class = node.class();
+    if !matches!(class, "group" | "symbolMaster" | "symbolInstance") {
+        return None;
+    }
+    let legacy = class == "symbolInstance" || node.layer.group_behavior.is_none();
+    let style = analysis::node_style(doc, idx);
+    style
+        .enabled_fills()
+        .find(|f| f.fill_type == 0 && (f.is_tint() || (legacy && f.layering_type.is_none())))
+        .map(|f| (f.color.unwrap_or_default(), f.opacity()))
 }

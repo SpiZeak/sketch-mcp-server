@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::id_value;
+use super::{id_value, layout, tokens};
 use crate::sketch::document::{Document, NodeIdx, is_container, is_shape};
 use crate::sketch::raw::ImageRef;
 use crate::sketch::style::{self, Color, Style, TextInfo};
@@ -102,6 +102,9 @@ pub(super) fn master_ref(doc: &Document, master: NodeIdx) -> Value {
     {
         v["library"] = json!(lib);
     }
+    if let Some(variant) = tokens::variant_json(doc, master) {
+        v["variant"] = variant;
+    }
     v
 }
 
@@ -118,11 +121,15 @@ fn symbol_json(doc: &Document, idx: NodeIdx) -> Value {
         }
         v
     } else {
-        json!({
+        let mut v = json!({
             "symbolID": symbol_id,
             "includeBackgroundColorInExport": node.layer.include_background_color_in_export,
             "includeBackgroundColorInInstance": node.layer.include_background_color_in_instance,
-        })
+        });
+        if let Some(variant) = tokens::variant_json(doc, idx) {
+            v["variant"] = variant;
+        }
+        v
     }
 }
 
@@ -170,9 +177,14 @@ pub fn node_info(doc: &Document, idx: NodeIdx) -> Value {
     if let Some(bg) = background_color(doc, idx) {
         v["backgroundColor"] = bg.to_json();
     }
+    layout::layout_fields(doc, idx, &mut v);
+    if let Some(shared) = tokens::shared_style_json(doc, idx) {
+        v["sharedStyle"] = shared;
+    }
     if is_container(class) || doc.is_page(idx) {
         v["children"] = Value::Array(node.children.iter().map(|&c| id_value(doc, c)).collect());
     }
+    tokens::name_swatches(doc, &mut v);
     v
 }
 

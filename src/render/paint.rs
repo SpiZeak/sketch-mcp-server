@@ -5,9 +5,9 @@ use std::fmt::Write;
 use serde_json::Value;
 
 use super::Ctx;
-use super::geometry::n;
+use super::geometry::{self, n};
 use crate::sketch::raw::Frame;
-use crate::sketch::style::{self, Border, Color, Gradient, Style};
+use crate::sketch::style::{self, Border, BorderSides, Color, Gradient, Style};
 
 impl Ctx<'_> {
     pub(super) fn gradient(&mut self, g: &Gradient, f: Frame) -> String {
@@ -113,9 +113,55 @@ impl Ctx<'_> {
         }
         let options = style.border_options.clone().unwrap_or_default();
         for border in style.enabled_borders() {
-            let svg = self.stroke(d, rule, border, &options, f, closed);
+            let svg = match &border.sides {
+                Some(sides) => self.side_border(border, sides, f),
+                None => self.stroke(d, rule, border, &options, f, closed),
+            };
             out.push_str(&svg);
         }
+    }
+
+    /// A border with its own thickness per side (Sketch 2025+, rectangular layers only),
+    /// drawn as strips along the edges of the frame `f`.
+    fn side_border(&mut self, border: &Border, sides: &BorderSides, f: Frame) -> String {
+        let [top, right, bottom, left] = sides.widths();
+        // How far a strip of width `w` reaches outside the edge.
+        let reach = |w: f64| match border.position {
+            1 => 0.0,
+            2 => w,
+            _ => w / 2.0,
+        };
+        let (x0, y0, x1, y1) = (f.x, f.y, f.x + f.width, f.y + f.height);
+        let (outer_x0, outer_x1) = (x0 - reach(left), x1 + reach(right));
+        let (outer_y0, outer_y1) = (y0 - reach(top), y1 + reach(bottom));
+        let strips = [
+            (outer_x0, outer_y0, outer_x1 - outer_x0, top),
+            (x1 - right + reach(right), outer_y0, right, outer_y1 - outer_y0),
+            (outer_x0, y1 - bottom + reach(bottom), outer_x1 - outer_x0, bottom),
+            (outer_x0, outer_y0, left, outer_y1 - outer_y0),
+        ];
+        let d: String = strips
+            .into_iter()
+            .filter(|(_, _, w, h)| *w > 0.0 && *h > 0.0)
+            .map(|(x, y, width, height)| geometry::rect_path(Frame { x, y, width, height }, [0.0; 4]))
+            .collect();
+        if d.is_empty() {
+            return String::new();
+        }
+        let (paint, opacity) = self.paint_server(
+            border.fill_type,
+            border.color,
+            border.gradient.as_ref(),
+            border.opacity(),
+            f,
+        );
+        // One path, so strips overlapping at the corners are not painted twice.
+        let mut out = format!(r#"<path d="{d}" fill="{paint}""#);
+        if opacity < 1.0 {
+            let _ = write!(out, r#" fill-opacity="{}""#, n(opacity.max(0.0)));
+        }
+        out.push_str("/>");
+        out
     }
 
     /// SVG for one border of the shape `d`, positioned inside, centred or outside.
@@ -197,17 +243,16 @@ impl Ctx<'_> {
     /// effects' reach so zero-height layers (lines) still render.
     pub(super) fn effects(&mut self, style: &Style, f: Frame) -> Option<String> {
         let shadows: Vec<_> = style.shadows.iter().filter(|s| s.is_enabled).collect();
-        let blur = style
-            .blur
-            .as_ref()
-            .filter(|b| b.is_enabled && b.blur_type == 0)
+        let layer_blur = style.layer_blur();
+        let blur = layer_blur
+            .filter(|b| b.blur_type == 0)
             .map(|b| b.radius.unwrap_or(10.0))
             .filter(|r| *r > 0.0);
+        if layer_blur.is_some_and(|b| b.blur_type != 0) {
+            self.warn("Background and motion blurs are not rendered");
+        }
         if shadows.is_empty() && blur.is_none() {
             return None;
-        }
-        if style.blur.as_ref().is_some_and(|b| b.is_enabled && b.blur_type != 0) {
-            self.warn("Background and motion blurs are not rendered");
         }
         let border_reach = style
             .enabled_borders()
@@ -262,6 +307,27 @@ impl Ctx<'_> {
         fx.push_str("</filter>");
         self.defs.push_str(&fx);
         Some(id)
+    }
+}
+
+impl Ctx<'_> {
+    /// `body` recoloured with a tint: every painted pixel takes the tint colour and keeps
+    /// its own coverage, as Sketch tints do. The filter region allows for content that
+    /// spills outside the frame `f`.
+    pub(super) fn tinted(&mut self, body: &str, color: Color, opacity: f64, f: Frame) -> String {
+        let id = self.id("t");
+        let (w, h) = (f.width.max(1.0), f.height.max(1.0));
+        let _ = write!(
+            self.defs,
+            r#"<filter id="{id}" filterUnits="userSpaceOnUse" x="{}" y="{}" width="{}" height="{}" color-interpolation-filters="sRGB"><feFlood flood-color="{}" flood-opacity="{}"/><feComposite in2="SourceGraphic" operator="in"/></filter>"#,
+            n(f.x - w),
+            n(f.y - h),
+            n(w * 3.0),
+            n(h * 3.0),
+            color.hex_rgb(),
+            n((color.alpha * opacity).clamp(0.0, 1.0))
+        );
+        format!(r#"<g filter="url(#{id})">{body}</g>"#)
     }
 }
 

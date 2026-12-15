@@ -3,8 +3,10 @@
 An MCP server that loads Sketch design files and gives AI tools their structure, styles,
 text and rendered images, for design-to-code workflows.
 
-Version 2 is a Rust rewrite of the original TypeScript server. It keeps the same 17 tool
-names, fixes that server's bugs, and renders real PNGs. See
+Version 2 is a Rust rewrite of the original TypeScript server. It keeps the original 17 tool
+names, adds `getDesignTokens`, fixes that server's bugs, and renders real PNGs. It reads both
+older files and those of Sketch 2025 and newer (frames, graphics, stacks, variants, colour
+variables); see [Sketch 2025 and newer](#sketch-2025-and-newer). See
 [Migrating from 1.x](#migrating-from-1x) for what changed. The 1.x npm package is no longer
 maintained.
 
@@ -101,6 +103,7 @@ the HTTP endpoint to untrusted networks.
 |---|---|
 | `SKETCH_MCP_MAX_RESPONSE_BYTES` | Largest JSON tool result (default 262144, `0` = no limit). Larger results return an error explaining how to narrow the request. |
 | `RUST_LOG` | Log filter for stderr, e.g. `sketch_mcp_server=debug`. |
+| `SKETCH_MCP_FONT_DIRS` | Extra font folders for rendering, separated like `PATH`. Fonts embedded in the document are always used, and so are fonts embedded in its libraries' `.sketch` files when they sit next to it under the library's name (e.g. `Design System.sketch`). |
 
 ## Tools
 
@@ -112,14 +115,15 @@ the HTTP endpoint to untrusted networks.
 | `getNodesSummary` | Counts and samples grouped by type, style, position or size |
 | `getDocumentStructure` | Hierarchy of every page, limited by depth and node budget; field filters, summary mode, grouping |
 | `getPageStructure` | Hierarchy below one page or node |
-| `listNodes` / `listNodesByPage` | Filter by type and name, paginated, with the true `total` |
+| `listNodes` / `listNodesByPage` | Filter by type (a Sketch class, or a kind such as `frame` or `graphic`) and name, paginated, with the true `total` |
 | `findNodesByName` | Case-insensitive substring search (or `exact`), with each match's layer path |
-| `getNodeInfo` / `getMultipleNodeInfo` | Full details: frame, opacity, fills (including gradients), borders, shadows, blur, text runs and fonts, corner radii, symbol data, children |
+| `getNodeInfo` / `getMultipleNodeInfo` | Full details: frame, opacity, fills (including gradients), borders, shadows, blur, text runs and fonts, corner radii, symbol data, children; kind, stack layout, sizing, shared style, variant and colour variable names |
 | `getNodePosition` | Position relative to the parent and on the page |
-| `getSymbolMasters` / `getSymbolInstances` | Paginated; library symbols are included, and instances can be filtered by `symbolID` |
+| `getSymbolMasters` / `getSymbolInstances` | Paginated; library symbols are included with their variant properties, and instances can be filtered by `symbolID` |
 | `getSymbolMasterBySymbolID` | A master, local or from a library |
 | `getSymbolInstanceStyles` | An instance's style, overrides and its master's style |
-| `renderNodeAsBase64` | PNG image (default) or SVG of any artboard, group, symbol, layer, or a whole page |
+| `getDesignTokens` | Colour variables and shared text and layer styles of the document and its libraries, filtered by type and name |
+| `renderNodeAsBase64` | PNG image (default) or SVG of any frame, artboard, group, symbol, layer, or a whole page |
 
 The server also sends MCP clients a short recommended workflow in its `instructions`.
 
@@ -156,6 +160,7 @@ Start broad and narrow down, rather than dumping the whole document:
 | Finding specific nodes | `findNodesByName`, `listNodes` with `type` / `nameContains` |
 | Full node details | `getMultipleNodeInfo` |
 | Components | `getSymbolMasters`, `getSymbolInstanceStyles` |
+| Colours and type styles | `getDesignTokens` |
 | Visual confirmation | `renderNodeAsBase64` |
 
 ## Rendering
@@ -169,14 +174,40 @@ PNGs are rendered with [resvg](https://github.com/linebender/resvg). The rendere
 - embedded bitmaps
 - styled text runs, with wrapping for fixed-width text, including CJK
 - symbol instances, with text and nested-symbol overrides, instance `scale`, and resizing constraints
+- Sketch 2025+ frames (fills, borders, corner radii, smooth corners, per-side borders, clipping), tints on graphics and instances, and stack layout inside instances, laid out again for their size and overrides
+- overrides of visibility, tint, text colour and alignment, and fill and border colours
 
-Fonts come from the system plus any fonts embedded in the document. When a font is
+Fonts come from the system, `SKETCH_MCP_FONT_DIRS`, fonts embedded in the document, and fonts
+embedded in the `.sketch` files of its libraries when they sit next to it. When a font is
 missing, a short list of likely fallbacks is searched instead of every installed font,
 which matters on machines with thousands of fonts. A render's metadata lists any
 approximations as `warnings`.
 
 The renderer does not yet handle text on paths, angular gradients (drawn as linear),
-background blur, inner shadows, or exact text metrics for wrapping.
+background blur, inner shadows, stacks that wrap onto several rows, or kerning when measuring
+text.
+
+## Sketch 2025 and newer
+
+Sketch 2025 replaced artboards with frames and added graphics, stacks, variants and per-side
+borders. Its files have no `artboard` layers: screens are `group`s with frame behaviour.
+The tools report this as follows:
+
+- **Kinds:** groups and symbol masters carry a `kind`: `frame`, `graphic`, `group`,
+  `variantSet` or `section`. `listNodes` accepts a kind as its `type` (`"type": "frame"`), and
+  `getNodesSummary` counts frames, graphics, variant sets and sections apart from groups.
+- **Layout:** `getNodeInfo` gives a stack's `layout` (`direction`, `gap`, `justify`, `align`,
+  `padding`), a layer's `sizing` (`fixed`, `fit`, `fill` or `relative` per axis), `minSize`,
+  `maxSize`, `layoutItem` and `clipsContent`.
+- **Design tokens:** colours name their colour variable (`"swatch": "Brand/Primary"`), layers
+  name their shared layer or text style (`sharedStyle`), and `getDesignTokens` lists every
+  swatch and shared style with its values, including those from libraries.
+- **Variants:** masters and instances report their variant set and property values, e.g.
+  `{"set": "Button", "properties": {"Type": "Primary", "Size": "Medium"}}`.
+- **Tints:** fills that are tints are marked `"tint": true`.
+- **Per-side borders:** borders report `sides` with a thickness per side. Sketch has not
+  published this part of the file format; the values are read as per-side thicknesses, which
+  matches Sketch's documentation of custom border sides (0 turns a side off).
 
 ## Migrating from 1.x
 

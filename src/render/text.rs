@@ -7,26 +7,16 @@ use serde_json::Value;
 use super::geometry::n;
 use super::symbols::Overrides;
 use super::{Ctx, esc, fonts};
+use crate::analysis;
 use crate::sketch::document::NodeIdx;
 use crate::sketch::raw::Frame;
 use crate::sketch::style::{self, Color, Style, TextInfo, TextRun};
 
 impl Ctx<'_> {
     pub(super) fn emit_text(&mut self, idx: NodeIdx, f: Frame, style: &Style, ov: &Overrides, out: &mut String) {
-        let node = self.doc.node(idx);
-        let mut info = TextInfo::parse(&node.layer.attributed_string, style);
-        if let Some(Value::String(s)) = node.id_str().and_then(|id| ov.get(id, "stringValue")) {
-            let mut run = info.primary().cloned().unwrap_or_else(|| default_run(0));
-            run.start = 0;
-            run.end = s.len();
-            info.content = s.clone();
-            info.runs = vec![run];
-        }
-        if info.runs.is_empty() && !info.content.is_empty() {
-            info.runs.push(default_run(info.content.len()));
-        }
-        let wraps = matches!(node.layer.text_behaviour, Some(1 | 2));
-        let lines = layout_lines(&info, wraps, f.width);
+        let info = self.text_info(idx, style, ov);
+        let wraps = self.text_wraps(idx, ov);
+        let lines = self.wrap_lines(&info, wraps.then_some(f.width));
         let (anchor, x) = match info.alignment {
             1 => ("end", f.width),
             2 => ("middle", f.width / 2.0),
@@ -35,8 +25,7 @@ impl Ctx<'_> {
         let mut body = String::new();
         let mut y = 0.0;
         for line in &lines {
-            let size = line.iter().map(|(_, r)| info.runs[*r].font_size).fold(0.0, f64::max);
-            let size = if size > 0.0 { size } else { style::DEFAULT_FONT_SIZE };
+            let size = line_font_size(&info, line);
             let lh = info.line_height.unwrap_or(size * 1.2);
             let baseline = y + lh / 2.0 + size * 0.35;
             y += lh;
@@ -47,11 +36,7 @@ impl Ctx<'_> {
             for (text, r) in line {
                 let run = &info.runs[*r];
                 let face = self.font(&run.font_name);
-                let text = match info.text_transform {
-                    1 => text.to_uppercase(),
-                    2 => text.to_lowercase(),
-                    _ => text.clone(),
-                };
+                let text = transform(&info, text);
                 let mut families = vec![face.family.clone()];
                 // A missing CJK font would otherwise fall back to a Latin face first.
                 if !face.exact
@@ -106,6 +91,86 @@ impl Ctx<'_> {
             r#"<text xml:space="preserve" text-anchor="{anchor}"{deco}>{body}</text>"#
         );
     }
+
+    /// Size of a text layer's content after overrides: wrapped at `width` when given and the
+    /// layer wraps, else on its own lines. Used to size text in stack layouts.
+    pub(super) fn text_size(&mut self, idx: NodeIdx, ov: &Overrides, width: Option<f64>) -> (f64, f64) {
+        let style = analysis::node_style(self.doc, idx);
+        let info = self.text_info(idx, &style, ov);
+        let wraps = self.text_wraps(idx, ov);
+        let lines = self.wrap_lines(&info, width.filter(|_| wraps));
+        let mut w: f64 = 0.0;
+        let mut h = 0.0;
+        for line in &lines {
+            let size = line_font_size(&info, line);
+            h += info.line_height.unwrap_or(size * 1.2);
+            let lw: f64 = line.iter().map(|(t, r)| self.run_width(&info, t, *r)).sum();
+            w = w.max(lw);
+        }
+        (w, h)
+    }
+
+    /// Whether a text layer wraps at its frame width. Older files say so with
+    /// `textBehaviour` (1 fixed width, 2 fixed size); Sketch 2025+ leaves that out and uses
+    /// the layer's horizontal sizing instead, where only "fit" (1) keeps text on one line.
+    pub(super) fn text_wraps(&self, idx: NodeIdx, ov: &Overrides) -> bool {
+        let layer = &self.doc.node(idx).layer;
+        if let Some(behaviour) = layer.text_behaviour {
+            return matches!(behaviour, 1 | 2);
+        }
+        let id = self.doc.node(idx).id_str().unwrap_or("");
+        matches!(
+            ov.get_i64(id, "horizontalSizing").or(layer.horizontal_sizing),
+            Some(0 | 2)
+        )
+    }
+
+    /// Width of a segment of run `r`, with the run's letter spacing.
+    fn run_width(&mut self, info: &TextInfo, text: &str, r: usize) -> f64 {
+        let run = &info.runs[r];
+        let text = transform(info, text);
+        let set = self.metric_fonts();
+        let face = fonts::resolve_font(Some(&set), &run.font_name);
+        let base = fonts::advance_width(&set, &face, &text, run.font_size)
+            .unwrap_or_else(|| estimate_width(&text, run.font_size));
+        base + run.kerning.unwrap_or(0.0) * text.chars().count() as f64
+    }
+
+    fn wrap_lines(&mut self, info: &TextInfo, width: Option<f64>) -> Vec<Vec<(String, usize)>> {
+        layout_lines(info, width, &mut |text, r| self.run_width(info, text, r))
+    }
+
+    /// The layer's text with its `stringValue`, `textColor` and `textHAlign` overrides.
+    fn text_info(&self, idx: NodeIdx, style: &Style, ov: &Overrides) -> TextInfo {
+        let node = self.doc.node(idx);
+        let mut info = TextInfo::parse(&node.layer.attributed_string, style);
+        if let Some(Value::String(s)) = node.id_str().and_then(|id| ov.get(id, "stringValue")) {
+            let mut run = info.primary().cloned().unwrap_or_else(|| default_run(0));
+            run.start = 0;
+            run.end = s.len();
+            info.content = s.clone();
+            info.runs = vec![run];
+        }
+        if info.runs.is_empty() && !info.content.is_empty() {
+            info.runs.push(default_run(info.content.len()));
+        }
+        if let Some(id) = node.id_str() {
+            if let Some(color) = ov.get_color(id, "textColor") {
+                for run in &mut info.runs {
+                    run.color = color;
+                }
+            }
+            if let Some(Value::String(align)) = ov.get(id, "textHAlign") {
+                info.alignment = match align.as_str() {
+                    "right" => 1,
+                    "center" => 2,
+                    "justified" => 3,
+                    _ => 0,
+                };
+            }
+        }
+        info
+    }
 }
 
 pub(super) fn default_run(end: usize) -> TextRun {
@@ -159,9 +224,28 @@ pub(super) fn break_tokens(text: &str) -> Vec<&str> {
     tokens
 }
 
-/// Splits text into lines of `(segment, run index)`, breaking at newlines and, for
-/// fixed-width text with a single style per line, wrapping greedily.
-pub(super) fn layout_lines(info: &TextInfo, wrap: bool, width: f64) -> Vec<Vec<(String, usize)>> {
+fn transform(info: &TextInfo, text: &str) -> String {
+    match info.text_transform {
+        1 => text.to_uppercase(),
+        2 => text.to_lowercase(),
+        _ => text.to_string(),
+    }
+}
+
+/// The largest font size on a line, for its line height.
+fn line_font_size(info: &TextInfo, line: &[(String, usize)]) -> f64 {
+    let size = line.iter().map(|(_, r)| info.runs[*r].font_size).fold(0.0, f64::max);
+    if size > 0.0 { size } else { style::DEFAULT_FONT_SIZE }
+}
+
+/// Splits text into lines of `(segment, run index)`, breaking at newlines and, given a wrap
+/// `width`, wrapping lines with a single style greedily. `measure` gives the width of a
+/// segment of a run.
+pub(super) fn layout_lines(
+    info: &TextInfo,
+    width: Option<f64>,
+    measure: &mut dyn FnMut(&str, usize) -> f64,
+) -> Vec<Vec<(String, usize)>> {
     let mut lines: Vec<Vec<(String, usize)>> = vec![Vec::new()];
     for (i, run) in info.runs.iter().enumerate() {
         let text = info.content.get(run.start..run.end).unwrap_or("");
@@ -177,9 +261,9 @@ pub(super) fn layout_lines(info: &TextInfo, wrap: bool, width: f64) -> Vec<Vec<(
             }
         }
     }
-    if !wrap || width <= 0.0 {
+    let Some(width) = width.filter(|w| *w > 0.0) else {
         return lines;
-    }
+    };
     let mut out = Vec::new();
     for line in lines {
         if line.len() != 1 {
@@ -187,11 +271,11 @@ pub(super) fn layout_lines(info: &TextInfo, wrap: bool, width: f64) -> Vec<Vec<(
             continue;
         }
         let (text, r) = &line[0];
-        let size = info.runs[*r].font_size;
         let mut current = String::new();
         for token in break_tokens(text) {
             let candidate = format!("{current}{token}");
-            if !current.is_empty() && estimate_width(candidate.trim_end(), size) > width {
+            // Half a pixel of slack: Sketch sizes fixed-width text to its exact width.
+            if !current.is_empty() && measure(candidate.trim_end(), *r) > width + 0.5 {
                 out.push(vec![(current.trim_end().to_string(), *r)]);
                 current = token.trim_start().to_string();
             } else {
@@ -216,9 +300,10 @@ mod tests {
             font_size: 10.0,
             ..default_run(14)
         }];
-        let lines = layout_lines(&info, true, 30.0);
+        let mut estimate = |t: &str, _: usize| estimate_width(t, 10.0);
+        let lines = layout_lines(&info, Some(30.0), &mut estimate);
         assert_eq!(lines.len(), 3);
-        assert_eq!(layout_lines(&info, false, 30.0).len(), 1);
+        assert_eq!(layout_lines(&info, None, &mut estimate).len(), 1);
         assert_eq!(break_tokens("ab cd"), vec!["ab ", "cd"]);
         assert_eq!(break_tokens("车主ab"), vec!["车", "主", "ab"]);
         info.content = "已成功提交注册车主信息审核中".into();
@@ -226,7 +311,7 @@ mod tests {
             font_size: 10.0,
             ..default_run(info.content.len())
         }];
-        let lines = layout_lines(&info, true, 100.0);
+        let lines = layout_lines(&info, Some(100.0), &mut estimate);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[0][0].0.chars().count(), 10);
     }

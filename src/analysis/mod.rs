@@ -1,9 +1,11 @@
 //! Read-only queries over a loaded [`Document`], producing the JSON returned by tools.
 
+mod layout;
 mod node;
 mod structure;
 mod summary;
 mod symbols;
+mod tokens;
 
 use serde_json::{Value, json};
 
@@ -13,6 +15,7 @@ pub use node::{background_color, corner_radii, multiple_node_info, node_info, no
 pub use structure::{DocumentStructureOptions, document_structure, page_structure};
 pub use summary::{GroupBy, nodes_summary};
 pub use symbols::{symbol_instance_styles, symbol_instances, symbol_master_by_symbol_id, symbol_masters};
+pub use tokens::{TokenKind, design_tokens};
 
 pub type QueryResult = Result<Value, String>;
 
@@ -28,14 +31,22 @@ fn id_value(doc: &Document, idx: NodeIdx) -> Value {
     doc.node(idx).id_str().map_or(Value::Null, |s| json!(s))
 }
 
+/// `id`, `name` and `type` (the Sketch `_class`), plus `kind` for Sketch 2025+ frames,
+/// graphics, variant sets and sections, which are all `group`s or `symbolMaster`s.
 fn brief(doc: &Document, idx: NodeIdx) -> Value {
     let n = doc.node(idx);
-    json!({"id": id_value(doc, idx), "name": n.name(), "type": n.class()})
+    let mut v = json!({"id": id_value(doc, idx), "name": n.name(), "type": n.class()});
+    if let Some(kind) = layout::distinct_kind(doc, idx) {
+        v["kind"] = json!(kind);
+    }
+    v
 }
 
+/// A type filter matches the Sketch `_class` or the container kind (`frame`, `graphic`, ...).
 fn matches(doc: &Document, idx: NodeIdx, kind: Option<&str>, name_lower: Option<&str>) -> bool {
     let n = doc.node(idx);
-    kind.is_none_or(|k| n.class() == k) && name_lower.is_none_or(|q| n.name().to_lowercase().contains(q))
+    kind.is_none_or(|k| n.class() == k || layout::container_kind(&n.layer, n.class()) == Some(k))
+        && name_lower.is_none_or(|q| n.name().to_lowercase().contains(q))
 }
 
 fn page_json(doc: &Document, page: NodeIdx) -> Value {
@@ -52,6 +63,15 @@ pub fn load_summary(doc: &Document) -> Value {
     });
     if !doc.foreign_masters.is_empty() {
         v["librarySymbols"] = json!(doc.foreign_masters.len());
+    }
+    let tokens = &doc.tokens;
+    if !tokens.swatches.is_empty() || !tokens.styles.is_empty() {
+        let count = |kind| tokens.styles.iter().filter(|s| s.kind == kind).count();
+        v["designTokens"] = json!({
+            "swatches": tokens.swatches.len(),
+            "textStyles": count(crate::sketch::tokens::StyleKind::Text),
+            "layerStyles": count(crate::sketch::tokens::StyleKind::Layer),
+        });
     }
     if doc.duplicate_ids > 0 {
         v["duplicateIds"] = json!(doc.duplicate_ids);

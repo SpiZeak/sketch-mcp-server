@@ -2,6 +2,7 @@
 
 pub(crate) mod fonts;
 mod geometry;
+mod layout;
 mod paint;
 mod symbols;
 mod text;
@@ -18,7 +19,7 @@ use crate::analysis;
 use crate::sketch::document::{Document, NodeIdx, is_shape};
 use crate::sketch::loader::AssetReader;
 use crate::sketch::raw::{Frame, ImageRef, Layer};
-use crate::sketch::style::{self, Color};
+use crate::sketch::style::{self, Color, Style};
 use fonts::{FontFace, FontSet};
 use geometry::n;
 use paint::solid_rect;
@@ -99,6 +100,7 @@ pub fn render(doc: &Document, idx: NodeIdx, opts: &RenderOptions) -> Result<Rend
         assets: None,
         assets_failed: false,
         fonts: fonts.clone(),
+        measure_fonts: None,
         font_cache: HashMap::new(),
         warnings: BTreeSet::new(),
         symbol_depth: 0,
@@ -240,6 +242,52 @@ fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Whether a container paints its own fills, borders and corners: artboards, and groups and
+/// symbol masters from Sketch 2025 on (which have `groupBehavior`). In older files a fill
+/// on a group or master is a tint, so they paint nothing of their own.
+fn is_frame(layer: &Layer, class: &str) -> bool {
+    match class {
+        "artboard" => true,
+        "group" | "symbolMaster" => layer.group_behavior.is_some(),
+        _ => false,
+    }
+}
+
+/// Whether a container clips its content: as `clippingBehavior` says (1 clips, 2 does not),
+/// else `default` for its kind (artboards and symbols clip, groups do not).
+fn clips_content(layer: &Layer, default: bool) -> bool {
+    match layer.clipping_behavior {
+        Some(1) => true,
+        Some(2) => false,
+        _ => default,
+    }
+}
+
+/// Applies `color:fill-N` and `color:border-N` overrides to a layer's style.
+fn apply_color_overrides(style: &mut Style, id: &str, ov: &Overrides) {
+    for (prop, value) in ov.of_layer(id) {
+        let Some((kind, index)) = prop.strip_prefix("color:").and_then(|p| p.split_once('-')) else {
+            continue;
+        };
+        let (Ok(i), Ok(color)) = (index.parse::<usize>(), serde_json::from_value::<Color>(value.clone())) else {
+            continue;
+        };
+        match kind {
+            "fill" => {
+                if let Some(f) = style.fills.get_mut(i) {
+                    f.color = Some(color);
+                }
+            }
+            "border" => {
+                if let Some(b) = style.borders.get_mut(i) {
+                    b.color = Some(color);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn transform_attr(frame: Frame, layer: &Layer) -> String {
     let mut t = String::new();
     if frame.x != 0.0 || frame.y != 0.0 {
@@ -271,6 +319,8 @@ struct Ctx<'a> {
     assets: Option<AssetReader>,
     assets_failed: bool,
     fonts: Option<Arc<FontSet>>,
+    /// Fonts for measuring text when `fonts` is not loaded (SVG output), loaded on demand.
+    measure_fonts: Option<Arc<FontSet>>,
     font_cache: HashMap<String, FontFace>,
     warnings: BTreeSet<String>,
     symbol_depth: usize,
@@ -339,6 +389,16 @@ impl Ctx<'_> {
         ))
     }
 
+    fn metric_fonts(&mut self) -> Arc<FontSet> {
+        if let Some(f) = &self.fonts {
+            return f.clone();
+        }
+        let doc = self.doc;
+        self.measure_fonts
+            .get_or_insert_with(|| fonts::document_fonts(doc))
+            .clone()
+    }
+
     fn font(&mut self, ps_name: &str) -> FontFace {
         if let Some(f) = self.font_cache.get(ps_name) {
             return f.clone();
@@ -360,10 +420,13 @@ impl Ctx<'_> {
         let node = doc.node(idx);
         let layer = &node.layer;
         let class = node.class();
-        if (!root && !layer.is_visible) || matches!(class, "slice" | "MSImmutableHotspotLayer") {
+        if (!root && !self.is_visible(idx, ov)) || matches!(class, "slice" | "MSImmutableHotspotLayer") {
             return;
         }
-        let style = analysis::node_style(doc, idx);
+        let mut style = analysis::node_style(doc, idx);
+        if let Some(id) = node.id_str() {
+            apply_color_overrides(&mut style, id, ov);
+        }
         let mut attrs = String::new();
         if !root {
             let t = transform_attr(frame, layer);
@@ -398,17 +461,24 @@ impl Ctx<'_> {
                             red: 1.0,
                             green: 1.0,
                             blue: 1.0,
-                            alpha: 1.0,
+                            ..Color::default()
                         },
                     )),
                     None => {}
                 }
                 let mut kids = String::new();
                 self.emit_children(idx, (original.width, original.height), (w, h), ov, &mut kids);
-                if !kids.is_empty() {
-                    let clip = self.clip_path(&geometry::rect_path(local, [0.0; 4]), "nonzero", "");
-                    let _ = write!(body, r#"<g clip-path="url(#{clip})">{kids}</g>"#);
-                }
+                let own = if is_frame(layer, class) {
+                    &style
+                } else {
+                    &Style::default()
+                };
+                self.emit_frame(own, local, &kids, clips_content(layer, true), &mut body);
+            }
+            _ if is_frame(layer, class) => {
+                let mut kids = String::new();
+                self.emit_children(idx, (original.width, original.height), (w, h), ov, &mut kids);
+                self.emit_frame(&style, local, &kids, clips_content(layer, false), &mut body);
             }
             "shapeGroup" => {
                 let (d, rule) = self.compound_path(idx, local);
@@ -429,6 +499,17 @@ impl Ctx<'_> {
         if body.is_empty() {
             return;
         }
+        // Instances resolve their tint in `emit_instance`, where the master is known.
+        if matches!(class, "group" | "symbolMaster") {
+            let tint = node
+                .id_str()
+                .and_then(|id| ov.get_color(id, "fillColor"))
+                .map(|c| (c, 1.0))
+                .or_else(|| symbols::own_tint(doc, idx));
+            if let Some((color, opacity)) = tint {
+                body = self.tinted(&body, color, opacity, local);
+            }
+        }
         if attrs.is_empty() {
             out.push_str(&body);
         } else {
@@ -440,13 +521,25 @@ impl Ctx<'_> {
     /// applied to the siblings above each mask layer.
     fn emit_children(&mut self, parent: NodeIdx, old: (f64, f64), new: (f64, f64), ov: &Overrides, out: &mut String) {
         let doc = self.doc;
+        // Inside an instance, stacks are laid out again; elsewhere Sketch saved the result.
+        let stacked = if self.symbol_depth > 0
+            && let Some(layout) = layout::stack_layout(self, parent)
+        {
+            self.stack_frames(parent, &layout, new, ov)
+        } else {
+            Vec::new()
+        };
         let mut clip: Option<String> = None;
-        for &c in &doc.node(parent).children {
+        for (slot, &c) in doc.node(parent).children.iter().enumerate() {
             let node = doc.node(c);
             if node.layer.should_break_mask_chain {
                 clip = None;
             }
-            let frame = geometry::constrain(node.frame(), node.layer.resizing_constraint, old, new);
+            let frame = stacked
+                .get(slot)
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| geometry::constrain(node.frame(), node.layer.resizing_constraint, old, new));
             let mut s = String::new();
             self.emit(c, frame, ov, false, &mut s);
             match &clip {
@@ -455,10 +548,18 @@ impl Ctx<'_> {
                 }
                 _ => out.push_str(&s),
             }
-            if node.layer.has_clipping_mask && node.layer.is_visible {
+            if node.layer.has_clipping_mask && self.is_visible(c, ov) {
                 clip = Some(self.mask_clip(c, frame));
             }
         }
+    }
+
+    /// A layer's visibility, after any `isVisible` override.
+    fn is_visible(&self, idx: NodeIdx, ov: &Overrides) -> bool {
+        let node = self.doc.node(idx);
+        node.id_str()
+            .and_then(|id| ov.get_bool(id, "isVisible"))
+            .unwrap_or(node.layer.is_visible)
     }
 
     fn mask_clip(&mut self, idx: NodeIdx, frame: Frame) -> String {
@@ -485,6 +586,36 @@ impl Ctx<'_> {
             format!(r#" transform="{t}""#)
         };
         self.clip_path(&d, rule, &t)
+    }
+
+    /// A frame's own fills under `kids` and its borders over them, with the style's corner
+    /// radii. Tints are skipped: they recolour the contents rather than paint a background.
+    /// With `clip`, `kids` are clipped to the frame's outline.
+    fn emit_frame(&mut self, style: &Style, f: Frame, kids: &str, clip: bool, out: &mut String) {
+        let radii = style.corner_radii().unwrap_or([0.0; 4]);
+        let outline = match style.corner_smoothing() {
+            Some(s) => geometry::smooth_rect_path(f, radii, s),
+            None => geometry::rect_path(f, radii),
+        };
+        let fills = Style {
+            fills: style.fills.iter().filter(|fill| !fill.is_tint()).cloned().collect(),
+            borders: Vec::new(),
+            ..style.clone()
+        };
+        self.paint(&outline, "nonzero", &fills, f, true, out);
+        if !kids.is_empty() {
+            if clip {
+                let id = self.clip_path(&outline, "nonzero", "");
+                let _ = write!(out, r#"<g clip-path="url(#{id})">{kids}</g>"#);
+            } else {
+                out.push_str(kids);
+            }
+        }
+        let borders = Style {
+            fills: Vec::new(),
+            ..style.clone()
+        };
+        self.paint(&outline, "nonzero", &borders, f, true, out);
     }
 
     fn clip_path(&mut self, d: &str, rule: &str, transform: &str) -> String {
@@ -524,10 +655,14 @@ impl Ctx<'_> {
         (geometry::rect_path(f, [0.0; 4]), true)
     }
 
-    /// One path for a shape group: its child shapes offset into the group's space. Rotated
-    /// children are drawn unrotated, and boolean operations are approximated by fill rule.
+    /// One path for a shape group: its child shapes offset into the group's space and scaled
+    /// with it when the group is drawn at another size. Rotated children are drawn unrotated,
+    /// and boolean operations are approximated by fill rule.
     fn compound_path(&mut self, idx: NodeIdx, f: Frame) -> (String, &'static str) {
         let doc = self.doc;
+        let original = doc.node(idx).frame();
+        let ratio = |new: f64, old: f64| if old > 0.0 { new / old } else { 1.0 };
+        let (sx, sy) = (ratio(f.width, original.width), ratio(f.height, original.height));
         let mut d = String::new();
         let mut evenodd = false;
         let mut approximated = false;
@@ -538,10 +673,10 @@ impl Ctx<'_> {
             }
             let cf = child.frame();
             let placed = Frame {
-                x: f.x + cf.x,
-                y: f.y + cf.y,
-                width: cf.width,
-                height: cf.height,
+                x: f.x + cf.x * sx,
+                y: f.y + cf.y * sy,
+                width: cf.width * sx,
+                height: cf.height * sy,
             };
             let path = if child.class() == "shapeGroup" {
                 self.compound_path(c, placed).0
@@ -592,198 +727,4 @@ impl Ctx<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::sketch::loader::load_config;
-    use serde_json::json;
-
-    fn doc() -> Document {
-        load_config(&json!({"document": {"pages": [
-            {"_class": "page", "do_objectID": "P", "name": "Page", "layers": [
-                {"_class": "artboard", "do_objectID": "A", "name": "Screen", "hasBackgroundColor": true,
-                 "backgroundColor": {"red": 0.9, "green": 0.9, "blue": 0.9, "alpha": 1},
-                 "frame": {"x": 0, "y": 0, "width": 200, "height": 100}, "layers": [
-                    {"_class": "rectangle", "do_objectID": "R", "name": "Box", "fixedRadius": 4,
-                     "frame": {"x": 10, "y": 20, "width": 50, "height": 30},
-                     "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": {"red": 1, "green": 0, "blue": 0, "alpha": 1}}],
-                               "borders": [{"isEnabled": true, "thickness": 2, "position": 1, "color": {"red": 0, "green": 0, "blue": 1, "alpha": 1}}],
-                               "shadows": [{"isEnabled": true, "blurRadius": 4, "offsetY": 2, "color": {"alpha": 0.5}}]}},
-                    {"_class": "text", "do_objectID": "T", "name": "Hello <b>", "textBehaviour": 0,
-                     "frame": {"x": 10, "y": 60, "width": 100, "height": 20},
-                     "attributedString": {"string": "Hello & <world>", "attributes": [
-                        {"location": 0, "length": 15, "attributes": {
-                            "MSAttributedStringFontAttribute": {"attributes": {"name": "Helvetica-Bold", "size": 14}},
-                            "MSAttributedStringColorAttribute": {"red": 0, "green": 0, "blue": 0, "alpha": 1}}}]}},
-                    {"_class": "symbolInstance", "do_objectID": "I", "name": "Btn", "symbolID": "S",
-                     "frame": {"x": 100, "y": 10, "width": 80, "height": 20},
-                     "overrideValues": [{"overrideName": "MT_stringValue", "value": "Overridden"}]},
-                    {"_class": "bitmap", "do_objectID": "B", "name": "Photo", "image": {"_ref": "images/missing.png"},
-                     "frame": {"x": 0, "y": 0, "width": 10, "height": 10}}
-                ]},
-                {"_class": "symbolMaster", "do_objectID": "M", "name": "Button", "symbolID": "S",
-                 "frame": {"x": 400, "y": 0, "width": 40, "height": 20}, "layers": [
-                    {"_class": "text", "do_objectID": "MT", "name": "Label", "frame": {"x": 0, "y": 0, "width": 40, "height": 20},
-                     "attributedString": {"string": "Label"}}
-                 ]}
-            ]}
-        ]}}))
-        .unwrap()
-    }
-
-    fn svg(d: &Document, id: &str) -> String {
-        let opts = RenderOptions {
-            format: Format::Svg,
-            scale: 1.0,
-            max_size: 1000,
-        };
-        render(d, d.find(id).unwrap(), &opts).unwrap().svg
-    }
-
-    #[test]
-    fn artboard_svg_places_children_and_escapes_text() {
-        let d = doc();
-        let s = svg(&d, "A");
-        assert!(s.contains(r##"fill="#e6e6e6""##), "background: {s}");
-        assert!(s.contains(r#"transform="translate(10 20)""#), "child offset: {s}");
-        assert!(s.contains("Hello &amp; &lt;world&gt;"));
-        assert!(s.contains(r#"font-weight="700""#));
-        assert!(s.contains("<feOffset"), "shadow filter");
-        assert!(s.contains("Overridden"), "symbol text override");
-        assert!(!s.contains(">Label<"), "override replaces master text");
-        assert!(s.contains(r##"fill="#d9d9d9""##), "image placeholder in SVG mode");
-    }
-
-    #[test]
-    fn page_render_uses_content_bounds() {
-        let d = doc();
-        let r = render(
-            &d,
-            d.find("P").unwrap(),
-            &RenderOptions {
-                format: Format::Svg,
-                scale: 1.0,
-                max_size: 1000,
-            },
-        )
-        .unwrap();
-        assert_eq!((r.width, r.height), (440.0, 100.0));
-    }
-
-    #[test]
-    fn png_render_respects_max_size() {
-        let d = doc();
-        let opts = RenderOptions {
-            format: Format::Png,
-            scale: 2.0,
-            max_size: 100,
-        };
-        let r = render(&d, d.find("A").unwrap(), &opts).unwrap();
-        let png = r.png.unwrap();
-        assert_eq!((png.width, png.height), (100, 50));
-        let decoded = tiny_skia::Pixmap::decode_png(&png.data).unwrap();
-        assert_eq!(decoded.width(), 100);
-        assert!(r.warnings.iter().any(|w| w.contains("missing.png")), "{:?}", r.warnings);
-    }
-
-    #[test]
-    fn self_nesting_symbols_terminate() {
-        let instance = |id: &str| {
-            json!({"_class": "symbolInstance", "do_objectID": id, "symbolID": "S",
-            "frame": {"x": 0, "y": 0, "width": 10, "height": 10}})
-        };
-        let d = load_config(
-            &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
-            {"_class": "symbolMaster", "do_objectID": "M", "name": "Loop", "symbolID": "S",
-             "frame": {"width": 10, "height": 10},
-             "layers": [instance("a"), instance("b"), instance("c"), instance("d")]},
-            instance("I")]}]}}),
-        )
-        .unwrap();
-        let started = std::time::Instant::now();
-        let r = render(
-            &d,
-            d.find("I").unwrap(),
-            &RenderOptions {
-                format: Format::Svg,
-                scale: 1.0,
-                max_size: 100,
-            },
-        )
-        .unwrap();
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
-        assert!(
-            r.warnings.iter().any(|w| w.contains("contains an instance of itself")),
-            "{:?}",
-            r.warnings
-        );
-    }
-
-    #[test]
-    fn config_pages_without_class_render_as_pages() {
-        let d = load_config(
-            &json!({"document": {"pages": [{"id": "p1", "frame": {"x": 50, "y": 50}, "layers": [
-            {"_class": "rectangle", "do_objectID": "R", "frame": {"x": 10, "y": 20, "width": 30, "height": 40}}]}]}}),
-        )
-        .unwrap();
-        let r = render(
-            &d,
-            d.find("p1").unwrap(),
-            &RenderOptions {
-                format: Format::Svg,
-                scale: 1.0,
-                max_size: 100,
-            },
-        )
-        .unwrap();
-        assert_eq!((r.width, r.height), (30.0, 40.0));
-        assert_eq!(
-            d.absolute_position(d.find("R").unwrap()),
-            (10.0, 20.0),
-            "page frames add no offset"
-        );
-    }
-
-    #[test]
-    fn effect_region_covers_outside_borders() {
-        let d = load_config(
-            &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
-            {"_class": "rectangle", "do_objectID": "R", "frame": {"width": 20, "height": 20},
-             "style": {"borders": [{"isEnabled": true, "thickness": 6, "position": 2}],
-                       "shadows": [{"isEnabled": true, "blurRadius": 0}]}}]}]}}),
-        )
-        .unwrap();
-        let svg = render(
-            &d,
-            d.find("R").unwrap(),
-            &RenderOptions {
-                format: Format::Svg,
-                scale: 1.0,
-                max_size: 100,
-            },
-        )
-        .unwrap()
-        .svg;
-        assert!(svg.contains(r#"filterUnits="userSpaceOnUse" x="-8""#), "{svg}");
-    }
-
-    #[test]
-    fn zero_size_nodes_are_rejected() {
-        let d = load_config(
-            &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
-            {"_class": "rectangle", "do_objectID": "Z", "frame": {"width": 0, "height": 10}}]}]}}),
-        )
-        .unwrap();
-        assert!(
-            render(
-                &d,
-                d.find("Z").unwrap(),
-                &RenderOptions {
-                    format: Format::Png,
-                    scale: 1.0,
-                    max_size: 100
-                }
-            )
-            .is_err()
-        );
-    }
-}
+mod tests;

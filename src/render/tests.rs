@@ -1,0 +1,432 @@
+//! Renderer tests: SVG output for small documents built from JSON.
+
+use super::*;
+use crate::sketch::loader::load_config;
+use serde_json::json;
+
+fn doc() -> Document {
+    load_config(&json!({"document": {"pages": [
+        {"_class": "page", "do_objectID": "P", "name": "Page", "layers": [
+            {"_class": "artboard", "do_objectID": "A", "name": "Screen", "hasBackgroundColor": true,
+             "backgroundColor": {"red": 0.9, "green": 0.9, "blue": 0.9, "alpha": 1},
+             "frame": {"x": 0, "y": 0, "width": 200, "height": 100}, "layers": [
+                {"_class": "rectangle", "do_objectID": "R", "name": "Box", "fixedRadius": 4,
+                 "frame": {"x": 10, "y": 20, "width": 50, "height": 30},
+                 "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": {"red": 1, "green": 0, "blue": 0, "alpha": 1}}],
+                           "borders": [{"isEnabled": true, "thickness": 2, "position": 1, "color": {"red": 0, "green": 0, "blue": 1, "alpha": 1}}],
+                           "shadows": [{"isEnabled": true, "blurRadius": 4, "offsetY": 2, "color": {"alpha": 0.5}}]}},
+                {"_class": "text", "do_objectID": "T", "name": "Hello <b>", "textBehaviour": 0,
+                 "frame": {"x": 10, "y": 60, "width": 100, "height": 20},
+                 "attributedString": {"string": "Hello & <world>", "attributes": [
+                    {"location": 0, "length": 15, "attributes": {
+                        "MSAttributedStringFontAttribute": {"attributes": {"name": "Helvetica-Bold", "size": 14}},
+                        "MSAttributedStringColorAttribute": {"red": 0, "green": 0, "blue": 0, "alpha": 1}}}]}},
+                {"_class": "symbolInstance", "do_objectID": "I", "name": "Btn", "symbolID": "S",
+                 "frame": {"x": 100, "y": 10, "width": 80, "height": 20},
+                 "overrideValues": [{"overrideName": "MT_stringValue", "value": "Overridden"}]},
+                {"_class": "bitmap", "do_objectID": "B", "name": "Photo", "image": {"_ref": "images/missing.png"},
+                 "frame": {"x": 0, "y": 0, "width": 10, "height": 10}}
+            ]},
+            {"_class": "symbolMaster", "do_objectID": "M", "name": "Button", "symbolID": "S",
+             "frame": {"x": 400, "y": 0, "width": 40, "height": 20}, "layers": [
+                {"_class": "text", "do_objectID": "MT", "name": "Label", "frame": {"x": 0, "y": 0, "width": 40, "height": 20},
+                 "attributedString": {"string": "Label"}}
+             ]}
+        ]}
+    ]}}))
+    .unwrap()
+}
+
+fn svg(d: &Document, id: &str) -> String {
+    let opts = RenderOptions {
+        format: Format::Svg,
+        scale: 1.0,
+        max_size: 1000,
+    };
+    render(d, d.find(id).unwrap(), &opts).unwrap().svg
+}
+
+#[test]
+fn artboard_svg_places_children_and_escapes_text() {
+    let d = doc();
+    let s = svg(&d, "A");
+    assert!(s.contains(r##"fill="#e6e6e6""##), "background: {s}");
+    assert!(s.contains(r#"transform="translate(10 20)""#), "child offset: {s}");
+    assert!(s.contains("Hello &amp; &lt;world&gt;"));
+    assert!(s.contains(r#"font-weight="700""#));
+    assert!(s.contains("<feOffset"), "shadow filter");
+    assert!(s.contains("Overridden"), "symbol text override");
+    assert!(!s.contains(">Label<"), "override replaces master text");
+    assert!(s.contains(r##"fill="#d9d9d9""##), "image placeholder in SVG mode");
+}
+
+fn color(r: f64, g: f64, b: f64) -> serde_json::Value {
+    json!({"red": r, "green": g, "blue": b, "alpha": 1})
+}
+
+fn page(layers: serde_json::Value) -> Document {
+    load_config(&json!({"document": {"pages": [
+        {"_class": "page", "do_objectID": "P", "name": "Page", "layers": layers}
+    ]}}))
+    .unwrap()
+}
+
+/// The `translate()` of the last transform before `marker` in `s`.
+fn offset_after(s: &str, marker: &str) -> Option<(f64, f64)> {
+    let start = s.find(marker)?;
+    let before = &s[..start];
+    let t = before.rfind("translate(")?;
+    let inner = &before[t + "translate(".len()..];
+    let end = inner.find(')')?;
+    let mut parts = inner[..end].split(' ').map(|p| p.parse::<f64>().unwrap_or(0.0));
+    Some((parts.next()?, parts.next().unwrap_or(0.0)))
+}
+
+#[test]
+fn stacks_are_laid_out_again_inside_instances() {
+    // A horizontal button stack: padding 16, gap 8, centred, with a hidden icon that
+    // comes first (it is the topmost layer, so last in `layers`).
+    let text = |id: &str, s: &str, w: f64| {
+        json!({"_class": "text", "do_objectID": id, "name": id, "horizontalSizing": 1, "verticalSizing": 1,
+               "textBehaviour": 0, "frame": {"x": 16, "y": 10, "width": w, "height": 20},
+               "attributedString": {"string": s, "attributes": [{"location": 0, "length": s.len(), "attributes": {
+                   "MSAttributedStringFontAttribute": {"attributes": {"name": "NoSuchFont", "size": 10}},
+                   "paragraphStyle": {"maximumLineHeight": 20}}}]}})
+    };
+    let d = page(json!([
+        {"_class": "symbolMaster", "do_objectID": "M", "name": "Button", "symbolID": "S", "groupBehavior": 1,
+         "horizontalSizing": 1, "verticalSizing": 1, "leftPadding": 16, "rightPadding": 16, "topPadding": 10, "bottomPadding": 10,
+         "groupLayout": {"_class": "MSImmutableFlexGroupLayout", "flexDirection": 0, "justifyContent": 1, "alignItems": 1, "allGuttersGap": 8},
+         "frame": {"x": 0, "y": 0, "width": 76, "height": 40},
+         "layers": [
+            text("L", "Go go", 44.0),
+            {"_class": "rectangle", "do_objectID": "ICON", "name": "Icon", "isVisible": false,
+             "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+             "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(0.0, 1.0, 0.0)}]}}
+         ]},
+        {"_class": "symbolInstance", "do_objectID": "I", "name": "With icon", "symbolID": "S",
+         "frame": {"x": 0, "y": 100, "width": 104, "height": 40},
+         "overrideValues": [{"overrideName": "ICON_isVisible", "value": 1}]},
+        {"_class": "symbolInstance", "do_objectID": "W", "name": "Wider", "symbolID": "S",
+         "frame": {"x": 0, "y": 200, "width": 200, "height": 40}}
+    ]));
+
+    // Shown icon: placed first at the padding, the label follows after the gap.
+    let s = svg(&d, "I");
+    assert!(s.contains(r##"fill="#00ff00""##), "override shows the icon: {s}");
+    assert_eq!(offset_after(&s, r##"fill="#00ff00""##), Some((16.0, 10.0)), "{s}");
+    assert_eq!(offset_after(&s, "<text"), Some((44.0, 10.0)), "{s}");
+
+    // A wider instance keeps the label centred instead of stretching it.
+    let s = svg(&d, "W");
+    assert!(!s.contains(r##"fill="#00ff00""##), "hidden by default");
+    assert_eq!(offset_after(&s, "<text"), Some((78.0, 10.0)), "{s}");
+
+    // The master on its own keeps the positions Sketch saved.
+    assert_eq!(offset_after(&svg(&d, "M"), "<text"), Some((16.0, 10.0)));
+}
+
+#[test]
+fn tints_and_colour_overrides() {
+    let d = page(json!([
+        {"_class": "symbolMaster", "do_objectID": "M", "name": "Icon", "symbolID": "S", "groupBehavior": 2,
+         "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+         "style": {"fills": [{"isEnabled": true, "fillType": 0, "layeringType": 1, "color": color(0.0, 0.0, 0.5)}]},
+         "layers": [{"_class": "oval", "do_objectID": "O", "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+                     "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(0.0, 1.0, 0.0)}],
+                               "borders": [{"isEnabled": true, "thickness": 1, "color": color(0.0, 1.0, 0.0)}]}}]},
+        {"_class": "symbolInstance", "do_objectID": "I", "name": "Default", "symbolID": "S",
+         "frame": {"x": 0, "y": 100, "width": 20, "height": 20}},
+        {"_class": "symbolInstance", "do_objectID": "W", "name": "White", "symbolID": "S",
+         "frame": {"x": 0, "y": 200, "width": 20, "height": 20},
+         "overrideValues": [{"overrideName": "W_fillColor", "value": color(1.0, 1.0, 1.0)},
+                            {"overrideName": "O_color:border-0", "value": color(1.0, 0.0, 0.0)}]},
+        {"_class": "group", "do_objectID": "LEGACY", "name": "Old tinted group",
+         "frame": {"x": 0, "y": 300, "width": 20, "height": 20},
+         "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(0.5, 0.0, 0.0)}]},
+         "layers": [{"_class": "oval", "do_objectID": "LO", "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+                     "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(0.0, 1.0, 0.0)}]}}]},
+        {"_class": "group", "do_objectID": "PANEL", "name": "Panel", "groupBehavior": 0,
+         "frame": {"x": 0, "y": 400, "width": 20, "height": 20},
+         "style": {"fills": [{"isEnabled": true, "fillType": 0, "layeringType": 0, "color": color(0.5, 0.0, 0.0)}]},
+         "layers": [{"_class": "oval", "do_objectID": "PO", "frame": {"x": 0, "y": 0, "width": 20, "height": 20}}]}
+    ]));
+    assert!(svg(&d, "I").contains(r##"flood-color="#000080""##), "master tint");
+    let white = svg(&d, "W");
+    assert!(
+        white.contains(r##"flood-color="#ffffff""##),
+        "instance's own tint override: {white}"
+    );
+    assert!(
+        white.contains(r##"stroke="#ff0000""##),
+        "border colour override: {white}"
+    );
+    let legacy = svg(&d, "LEGACY");
+    assert!(
+        legacy.contains(r##"flood-color="#800000""##),
+        "pre-2025 group fill is a tint: {legacy}"
+    );
+    assert!(!legacy.contains(r##"fill="#800000""##));
+    let panel = svg(&d, "PANEL");
+    assert!(
+        panel.contains(r##"fill="#800000""##),
+        "a plain group's fill is a background: {panel}"
+    );
+    assert!(!panel.contains("flood-color"));
+}
+
+#[test]
+fn text_overrides_and_scaled_shape_groups() {
+    let d = page(json!([
+        {"_class": "symbolMaster", "do_objectID": "M", "name": "Logo", "symbolID": "S",
+         "frame": {"x": 0, "y": 0, "width": 100, "height": 40}, "layers": [
+            {"_class": "shapeGroup", "do_objectID": "G", "frame": {"x": 0, "y": 0, "width": 100, "height": 20},
+             "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(0.0, 0.0, 0.0)}]},
+             "layers": [{"_class": "rectangle", "do_objectID": "R2", "frame": {"x": 50, "y": 0, "width": 50, "height": 20}}]},
+            {"_class": "text", "do_objectID": "T", "frame": {"x": 0, "y": 20, "width": 100, "height": 20},
+             "attributedString": {"string": "Hi"}}
+        ]},
+        {"_class": "symbolInstance", "do_objectID": "I", "symbolID": "S",
+         "frame": {"x": 0, "y": 100, "width": 50, "height": 20},
+         "overrideValues": [{"overrideName": "T_textColor", "value": color(1.0, 0.0, 0.0)},
+                            {"overrideName": "T_textHAlign", "value": "center"}]}
+    ]));
+    let s = svg(&d, "I");
+    assert!(
+        s.contains("M25 0H50V10H25Z"),
+        "shape group parts scale with the group: {s}"
+    );
+    assert!(s.contains(r##"fill="#ff0000""##), "text colour override: {s}");
+    assert!(s.contains(r#"text-anchor="middle""#), "alignment override: {s}");
+}
+
+#[test]
+fn sketch_2025_text_wraps_unless_it_fits_its_content() {
+    let text = |id: &str, sizing: i64| {
+        json!({"_class": "text", "do_objectID": id, "horizontalSizing": sizing,
+               "frame": {"x": 0, "y": 0, "width": 40, "height": 60},
+               "attributedString": {"string": "aaaa bbbb cccc", "attributes": [{"location": 0, "length": 14, "attributes": {
+                   "MSAttributedStringFontAttribute": {"attributes": {"name": "NoSuchFont", "size": 10}}}}]}})
+    };
+    let d = page(json!([text("FIXED", 0), text("FILL", 2), text("FIT", 1)]));
+    let lines = |id: &str| svg(&d, id).matches("<tspan x=").count();
+    assert_eq!(lines("FIXED"), 3);
+    assert_eq!(lines("FILL"), 3);
+    assert_eq!(lines("FIT"), 1);
+}
+
+#[test]
+fn smooth_corners_and_blur_list() {
+    let d = page(json!([
+        {"_class": "group", "do_objectID": "F", "groupBehavior": 1,
+         "frame": {"x": 0, "y": 0, "width": 100, "height": 40},
+         "style": {"fills": [{"isEnabled": true, "fillType": 0, "layeringType": 0, "color": color(0.0, 0.0, 0.0)}],
+                   "corners": {"radii": [8, 8, 8, 8], "style": 1, "smoothing": 0.6},
+                   "blurs": [{"isEnabled": true, "type": 0, "radius": 4}]},
+         "layers": [{"_class": "oval", "do_objectID": "FO", "frame": {"x": 0, "y": 0, "width": 10, "height": 10}}]}
+    ]));
+    let s = svg(&d, "F");
+    assert!(s.contains("M12.8 0H87.2C"), "smooth corners: {s}");
+    assert!(
+        s.contains("<feGaussianBlur in=\"SourceGraphic\""),
+        "blur from `blurs`: {s}"
+    );
+}
+
+#[test]
+fn frames_paint_their_own_style() {
+    let navy = json!({"red": 0, "green": 0, "blue": 0.5, "alpha": 1});
+    let fill = json!([{"isEnabled": true, "fillType": 0, "color": navy}]);
+    let tint = json!([{"isEnabled": true, "fillType": 0, "layeringType": 1, "color": navy}]);
+    let green = json!({"red": 0, "green": 1, "blue": 0, "alpha": 1});
+    let glyph = json!([{"_class": "oval", "do_objectID": "GO", "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+                        "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": green}]}}]);
+    let d = load_config(&json!({"document": {"pages": [
+        {"_class": "page", "do_objectID": "P", "name": "Page", "layers": [
+            {"_class": "symbolMaster", "do_objectID": "M", "name": "Button", "symbolID": "S", "groupBehavior": 1,
+             "frame": {"x": 0, "y": 0, "width": 100, "height": 40},
+             "style": {"fills": fill, "corners": {"radii": [4, 4, 4, 4]},
+                       "borders": [{"isEnabled": true, "thickness": 1, "position": 1,
+                                    "color": {"red": 1, "green": 0, "blue": 0, "alpha": 1}}]},
+             "layers": [{"_class": "text", "do_objectID": "MT", "name": "Label",
+                         "frame": {"x": 0, "y": 0, "width": 100, "height": 40},
+                         "attributedString": {"string": "Go"}}]},
+            {"_class": "symbolInstance", "do_objectID": "I", "name": "CTA", "symbolID": "S",
+             "frame": {"x": 0, "y": 100, "width": 100, "height": 40}},
+            {"_class": "group", "do_objectID": "F", "name": "Card", "groupBehavior": 1,
+             "frame": {"x": 0, "y": 200, "width": 50, "height": 50}, "style": {"fills": fill},
+             "layers": [{"_class": "rectangle", "do_objectID": "FR", "frame": {"x": 0, "y": 0, "width": 10, "height": 10}}]},
+            {"_class": "group", "do_objectID": "G", "name": "Icon", "groupBehavior": 2,
+             "frame": {"x": 0, "y": 300, "width": 20, "height": 20}, "style": {"fills": tint},
+             "layers": glyph},
+            {"_class": "group", "do_objectID": "TF", "name": "Icon Slot", "groupBehavior": 1,
+             "frame": {"x": 0, "y": 400, "width": 20, "height": 20}, "style": {"fills": tint},
+             "layers": [{"_class": "group", "do_objectID": "TG", "name": "Glyph", "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+                         "layers": [{"_class": "oval", "do_objectID": "TGO", "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+                                     "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": green}]}}]}]}
+        ]}
+    ]}}))
+    .unwrap();
+
+    let instance = svg(&d, "I");
+    let label = instance.find(">Go<").expect("label");
+    let background = instance.find(r##"fill="#000080""##).expect("master fill in instance");
+    let border = instance
+        .find(r##"stroke="#ff0000""##)
+        .expect("master border in instance");
+    assert!(
+        background < label && label < border,
+        "fill under, border over: {instance}"
+    );
+    assert!(instance.contains("A4 4 0 0 1"), "rounded corners: {instance}");
+
+    assert!(svg(&d, "M").contains(r##"fill="#000080""##), "master renders its fill");
+    assert!(
+        svg(&d, "F").contains(r##"fill="#000080""##),
+        "frame group renders its fill"
+    );
+    for id in ["G", "TF"] {
+        let icon = svg(&d, id);
+        assert!(
+            !icon.contains(r##"fill="#000080""##),
+            "{id}: a tint is not a background: {icon}"
+        );
+        assert!(icon.contains(r##"fill="#00ff00""##), "{id}: contents still drawn");
+    }
+    let info = crate::analysis::node_info(&d, d.find("TF").unwrap());
+    assert_eq!(info["style"]["fills"][0]["tint"], true);
+}
+
+#[test]
+fn page_render_uses_content_bounds() {
+    let d = doc();
+    let r = render(
+        &d,
+        d.find("P").unwrap(),
+        &RenderOptions {
+            format: Format::Svg,
+            scale: 1.0,
+            max_size: 1000,
+        },
+    )
+    .unwrap();
+    assert_eq!((r.width, r.height), (440.0, 100.0));
+}
+
+#[test]
+fn png_render_respects_max_size() {
+    let d = doc();
+    let opts = RenderOptions {
+        format: Format::Png,
+        scale: 2.0,
+        max_size: 100,
+    };
+    let r = render(&d, d.find("A").unwrap(), &opts).unwrap();
+    let png = r.png.unwrap();
+    assert_eq!((png.width, png.height), (100, 50));
+    let decoded = tiny_skia::Pixmap::decode_png(&png.data).unwrap();
+    assert_eq!(decoded.width(), 100);
+    assert!(r.warnings.iter().any(|w| w.contains("missing.png")), "{:?}", r.warnings);
+}
+
+#[test]
+fn self_nesting_symbols_terminate() {
+    let instance = |id: &str| {
+        json!({"_class": "symbolInstance", "do_objectID": id, "symbolID": "S",
+        "frame": {"x": 0, "y": 0, "width": 10, "height": 10}})
+    };
+    let d = load_config(
+        &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+        {"_class": "symbolMaster", "do_objectID": "M", "name": "Loop", "symbolID": "S",
+         "frame": {"width": 10, "height": 10},
+         "layers": [instance("a"), instance("b"), instance("c"), instance("d")]},
+        instance("I")]}]}}),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let r = render(
+        &d,
+        d.find("I").unwrap(),
+        &RenderOptions {
+            format: Format::Svg,
+            scale: 1.0,
+            max_size: 100,
+        },
+    )
+    .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(
+        r.warnings.iter().any(|w| w.contains("contains an instance of itself")),
+        "{:?}",
+        r.warnings
+    );
+}
+
+#[test]
+fn config_pages_without_class_render_as_pages() {
+    let d = load_config(
+        &json!({"document": {"pages": [{"id": "p1", "frame": {"x": 50, "y": 50}, "layers": [
+        {"_class": "rectangle", "do_objectID": "R", "frame": {"x": 10, "y": 20, "width": 30, "height": 40}}]}]}}),
+    )
+    .unwrap();
+    let r = render(
+        &d,
+        d.find("p1").unwrap(),
+        &RenderOptions {
+            format: Format::Svg,
+            scale: 1.0,
+            max_size: 100,
+        },
+    )
+    .unwrap();
+    assert_eq!((r.width, r.height), (30.0, 40.0));
+    assert_eq!(
+        d.absolute_position(d.find("R").unwrap()),
+        (10.0, 20.0),
+        "page frames add no offset"
+    );
+}
+
+#[test]
+fn effect_region_covers_outside_borders() {
+    let d = load_config(
+        &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+        {"_class": "rectangle", "do_objectID": "R", "frame": {"width": 20, "height": 20},
+         "style": {"borders": [{"isEnabled": true, "thickness": 6, "position": 2}],
+                   "shadows": [{"isEnabled": true, "blurRadius": 0}]}}]}]}}),
+    )
+    .unwrap();
+    let svg = render(
+        &d,
+        d.find("R").unwrap(),
+        &RenderOptions {
+            format: Format::Svg,
+            scale: 1.0,
+            max_size: 100,
+        },
+    )
+    .unwrap()
+    .svg;
+    assert!(svg.contains(r#"filterUnits="userSpaceOnUse" x="-8""#), "{svg}");
+}
+
+#[test]
+fn zero_size_nodes_are_rejected() {
+    let d = load_config(
+        &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+        {"_class": "rectangle", "do_objectID": "Z", "frame": {"width": 0, "height": 10}}]}]}}),
+    )
+    .unwrap();
+    assert!(
+        render(
+            &d,
+            d.find("Z").unwrap(),
+            &RenderOptions {
+                format: Format::Png,
+                scale: 1.0,
+                max_size: 100
+            }
+        )
+        .is_err()
+    );
+}

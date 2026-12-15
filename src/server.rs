@@ -11,7 +11,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
-use crate::analysis::{self, DocumentStructureOptions, GroupBy};
+use crate::analysis::{self, DocumentStructureOptions, GroupBy, TokenKind};
 use crate::render::{self, Format, RenderOptions};
 use crate::sketch::document::Document;
 use crate::sketch::loader;
@@ -102,7 +102,7 @@ pub(crate) struct FindByNameParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ListNodesParams {
-    /// Only nodes of this type (Sketch `_class`), e.g. "text", "rectangle", "symbolInstance".
+    /// Only nodes of this type: a Sketch `_class` such as "text", "rectangle" or "symbolInstance", or a Sketch 2025+ container kind: "frame", "graphic", "variantSet" or "section".
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
     /// Only nodes whose name contains this text (case-insensitive).
@@ -121,7 +121,7 @@ pub(crate) struct ListNodesParams {
 pub(crate) struct ListNodesByPageParams {
     /// The ID of the page (or of any container node) whose descendants to list.
     pub page_id: String,
-    /// Only nodes of this type (Sketch `_class`), e.g. "text", "rectangle".
+    /// Only nodes of this type: a Sketch `_class` such as "text" or "rectangle", or a container kind such as "frame" or "graphic".
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
     /// Only nodes whose name contains this text (case-insensitive).
@@ -219,6 +219,17 @@ pub(crate) struct SymbolIdParams {
 pub(crate) struct InstanceIdParams {
     /// The ID of the symbol instance.
     pub instance_id: String,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesignTokensParams {
+    /// Only this kind: "swatches" (colour variables), "textStyles" or "layerStyles". Default: all.
+    #[serde(rename = "type", default)]
+    pub kind: Option<TokenKind>,
+    /// Only tokens whose name contains this text (case-insensitive), e.g. "Brand/".
+    #[serde(default)]
+    pub name_contains: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -501,7 +512,7 @@ impl SketchServer {
 
     #[tool(
         name = "getNodeInfo",
-        description = "Get full details of one node: position, size, opacity, fills, borders, shadows, text content and fonts, corner radii, symbol data, and child IDs.",
+        description = "Get full details of one node: position, size, opacity, fills, borders, shadows, text content and fonts, corner radii, symbol data and child IDs. For Sketch 2025+ files also its kind (frame, graphic, group), stack layout (direction, gap, padding, alignment), sizing (fixed/fit/fill), clipping, shared style, variant properties, and colour variable names on colours.",
         annotations(read_only_hint = true)
     )]
     async fn get_node_info(&self, Parameters(p): Parameters<NodeIdParams>) -> ToolResult {
@@ -533,8 +544,18 @@ impl SketchServer {
     }
 
     #[tool(
+        name = "getDesignTokens",
+        description = "List the colour variables (swatches) and shared text and layer styles of the document and the libraries it uses, with their values. Colours elsewhere name the swatch they come from.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_design_tokens(&self, Parameters(p): Parameters<DesignTokensParams>) -> ToolResult {
+        self.query(move |doc| Ok(analysis::design_tokens(doc, p.kind, p.name_contains.as_deref())))
+            .await
+    }
+
+    #[tool(
         name = "getSymbolMasters",
-        description = "List symbol masters (reusable components), including library symbols, with their child layer IDs. Paginated.",
+        description = "List symbol masters (reusable components), including library symbols, with their child layer IDs and, for variants, their variant set and property values (e.g. Size: Small). Paginated.",
         annotations(read_only_hint = true)
     )]
     async fn get_symbol_masters(&self, Parameters(p): Parameters<PaginationParams>) -> ToolResult {
@@ -587,7 +608,7 @@ impl SketchServer {
 
     #[tool(
         name = "renderNodeAsBase64",
-        description = "Render a node (artboard, group, symbol, shape, text, or a whole page) as an image so you can see what it looks like. PNG by default; use format \"svg\" for SVG markup.",
+        description = "Render a node (frame, artboard, group, symbol, shape, text, or a whole page) as an image so you can see what it looks like. PNG by default; use format \"svg\" for SVG markup.",
         annotations(read_only_hint = true)
     )]
     async fn render_node(&self, Parameters(p): Parameters<RenderParams>) -> ToolResult {
@@ -644,7 +665,7 @@ impl SketchServer {
 #[tool_handler(
     router = self.tool_router,
     name = "sketch-mcp-server",
-    instructions = "Reads Sketch design files. Workflow: 1) loadSketchByPath. 2) getNodesSummary or listPages for an overview. 3) getDocumentStructure / getPageStructure (keep maxDepth small) or findNodesByName to locate layers. 4) getNodeInfo / getMultipleNodeInfo for exact styles, text and geometry. 5) renderNodeAsBase64 to see an artboard or component. Positions are relative to the parent layer; getNodePosition also gives page coordinates."
+    instructions = "Reads Sketch design files. Workflow: 1) loadSketchByPath. 2) getNodesSummary or listPages for an overview. 3) getDocumentStructure / getPageStructure (keep maxDepth small) or findNodesByName to locate layers. 4) getNodeInfo / getMultipleNodeInfo for exact styles, text and geometry. 5) renderNodeAsBase64 to see a frame or component. getDesignTokens lists colour variables and shared styles. In Sketch 2025+ files screens are frames (type group, kind frame), and listNodes accepts kinds such as frame or graphic as its type. Positions are relative to the parent layer; getNodePosition also gives page coordinates."
 )]
 impl ServerHandler for SketchServer {}
 

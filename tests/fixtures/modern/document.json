@@ -1,0 +1,87 @@
+{
+  "_class": "document",
+  "do_objectID": "D0000000-0000-4000-8000-000000000001",
+  "colorSpace": 1,
+  "currentPageIndex": 0,
+  "assets": {"_class": "assetCollection", "do_objectID": "D0000000-0000-4000-8000-0000000000A1", "colorAssets": [], "gradientAssets": [], "images": [], "colors": [], "gradients": [], "exportPresets": []},
+  "fontReferences": [],
+  "sharedSwatches": {"_class": "swatchContainer", "do_objectID": "D0000000-0000-4000-8000-0000000000A2", "objects": [
+    {"_class": "swatch", "do_objectID": "5A000000-0000-4000-8000-000000000001", "name": "Brand/Primary",
+     "value": {"_class": "color", "alpha": 1, "blue": 0.254901960784314, "green": 0.137254901960784, "red": 0}}
+  ]},
+  "foreignSwatches": [
+    {"_class": "MSImmutableForeignSwatch", "do_objectID": "D0000000-0000-4000-8000-0000000000A3", "libraryID": "L0000000-0000-4000-8000-000000000001",
+     "sourceLibraryName": "Fixture DS", "symbolPrivate": false, "remoteSwatchID": "5A000000-0000-4000-8000-0000000000B2",
+     "localSwatch": {"_class": "swatch", "do_objectID": "5A000000-0000-4000-8000-000000000002", "name": "Surface/Default",
+                     "value": {"_class": "color", "alpha": 1, "blue": 1, "green": 1, "red": 1}}}
+  ],
+  "layerStyles": {"_class": "sharedStyleContainer", "do_objectID": "D0000000-0000-4000-8000-0000000000A4", "objects": []},
+  "layerTextStyles": {"_class": "sharedTextStyleContainer", "do_objectID": "D0000000-0000-4000-8000-0000000000A5", "objects": [
+    {"_class": "sharedStyle", "do_objectID": "57000000-0000-4000-8000-000000000001", "name": "Body/Default",
+     "value": {"_class": "style", "do_objectID": "57000000-0000-4000-8000-0000000000C1", "fills": [], "borders": [], "shadows": [], "innerShadows": [], "blurs": [],
+               "textStyle": {"_class": "textStyle", "verticalAlignment": 0, "encodedAttributes": {
+                 "MSAttributedStringFontAttribute": {"_class": "fontDescriptor", "attributes": {"name": "OpenSans-Regular", "size": 14}},
+                 "MSAttributedStringColorAttribute": {"_class": "color", "alpha": 1, "blue": 0.254901960784314, "green": 0.137254901960784, "red": 0,
+                                                      "swatchID": "5A000000-0000-4000-8000-000000000001"},
+                 "paragraphStyle": {"_class": "paragraphStyle", "alignment": 0, "maximumLineHeight": 20, "minimumLineHeight": 20}}}}}
+  ]},
+  "foreignLayerStyles": [
+    {"_class": "MSImmutableForeignLayerStyle", "do_objectID": "D0000000-0000-4000-8000-0000000000A6", "libraryID": "L0000000-0000-4000-8000-000000000001",
+     "sourceLibraryName": "Fixture DS", "symbolPrivate": false, "remoteStyleID": "57000000-0000-4000-8000-0000000000B2",
+     "localSharedStyle": {"_class": "sharedStyle", "do_objectID": "57000000-0000-4000-8000-000000000002", "name": "Card/Default",
+                          "value": {"_class": "style", "do_objectID": "57000000-0000-4000-8000-0000000000C2", "borders": [], "shadows": [], "innerShadows": [], "blurs": [],
+                                    "fills": [{"_class": "fill", "isEnabled": true, "fillType": 0, "layeringType": 0,
+                                               "color": {"_class": "color", "alpha": 1, "blue": 1, "green": 1, "red": 1, "swatchID": "5A000000-0000-4000-8000-0000000000B2"}}]}}}
+  ],
+  "foreignTextStyles": [],
+  "foreignSymbols": [],
+  "foreignVariantSets": [
+    {"_class": "MSImmutableForeignVariantSet", "do_objectID": "D0000000-0000-4000-8000-0000000000A7", "libraryID": "L0000000-0000-4000-8000-000000000001",
+     "sourceLibraryName": "Fixture DS", "symbolPrivate": false, "missingLibraryFontAcknowledged": false, "remoteToLocalIDMap": {},
+     "originalVariantSet": {"_class": "group", "do_objectID": "R0000000-0000-4000-8000-000000000001", "name": "Button", "layers": []},
+     "variantSet": {"_class": "group", "do_objectID": "BB000000-0000-4000-8000-000000000001", "name": "Button", "groupBehavior": 3,
+       "groupLayout": {"_class": "MSImmutableSectionGroupLayout"},
+       "frame": {"_class": "rect", "x": 0, "y": 0, "width": 300, "height": 100},
+       "variantProperties": [
+         {"_class": "variantProperty", "do_objectID": "BP000000-0000-4000-8000-000000000001", "name": "Type", "values": [
+           {"_class": "variantPropertyValue", "do_objectID": "BV000000-0000-4000-8000-000000000001", "name": "Primary"},
+           {"_class": "variantPropertyValue", "do_objectID": "BV000000-0000-4000-8000-000000000002", "name": "Secondary"}]},
+         {"_class": "variantProperty", "do_objectID": "BP000000-0000-4000-8000-000000000002", "name": "Size", "values": [
+           {"_class": "variantPropertyValue", "do_objectID": "BV000000-0000-4000-8000-000000000003", "name": "Medium"}]}
+       ],
+       "layers": [
+         {"_class": "symbolMaster", "do_objectID": "BM000000-0000-4000-8000-000000000001", "symbolID": "B5000000-0000-4000-8000-000000000001",
+          "name": "Primary/Medium", "groupBehavior": 1, "clippingBehavior": 1, "isVisible": true,
+          "frame": {"_class": "rect", "x": 0, "y": 0, "width": 82, "height": 40},
+          "groupLayout": {"_class": "MSImmutableFlexGroupLayout", "flexDirection": 0, "justifyContent": 1, "alignItems": 1, "allGuttersGap": 8, "crossAxisGutterGap": 0, "wrappingEnabled": false},
+          "horizontalSizing": 1, "verticalSizing": 1, "minSize": "{0, 40}", "maxSize": "{0, 0}",
+          "leftPadding": 16, "rightPadding": 16, "topPadding": 10, "bottomPadding": 10,
+          "variantSpecs": {"BP000000-0000-4000-8000-000000000001": "BV000000-0000-4000-8000-000000000001",
+                           "BP000000-0000-4000-8000-000000000002": "BV000000-0000-4000-8000-000000000003"},
+          "style": {"_class": "style", "borders": [], "shadows": [], "innerShadows": [], "blurs": [],
+                    "corners": {"_class": "MSImmutableStyleCorners", "radii": [4, 4, 4, 4], "style": 0, "smoothing": 0.6},
+                    "fills": [{"_class": "fill", "isEnabled": true, "fillType": 0, "layeringType": 0,
+                               "color": {"_class": "color", "alpha": 1, "blue": 0.254901960784314, "green": 0.137254901960784, "red": 0,
+                                         "swatchID": "5A000000-0000-4000-8000-000000000001"}}]},
+          "layers": [
+            {"_class": "text", "do_objectID": "BT000000-0000-4000-8000-000000000001", "name": "Label", "isVisible": true,
+             "horizontalSizing": 1, "verticalSizing": 1,
+             "frame": {"_class": "rect", "x": 16, "y": 10, "width": 50, "height": 20},
+             "attributedString": {"_class": "attributedString", "string": "Button", "attributes": [
+               {"_class": "stringAttribute", "location": 0, "length": 6, "attributes": {
+                 "MSAttributedStringFontAttribute": {"_class": "fontDescriptor", "attributes": {"name": "OpenSans-Regular", "size": 14}},
+                 "MSAttributedStringColorAttribute": {"_class": "color", "alpha": 1, "blue": 1, "green": 1, "red": 1},
+                 "paragraphStyle": {"_class": "paragraphStyle", "alignment": 0, "maximumLineHeight": 20, "minimumLineHeight": 20}}}]}}
+          ]},
+         {"_class": "symbolMaster", "do_objectID": "BM000000-0000-4000-8000-000000000002", "symbolID": "B5000000-0000-4000-8000-000000000002",
+          "name": "Secondary/Medium", "groupBehavior": 1,
+          "frame": {"_class": "rect", "x": 100, "y": 0, "width": 82, "height": 40},
+          "variantSpecs": {"BP000000-0000-4000-8000-000000000001": "BV000000-0000-4000-8000-000000000002",
+                           "BP000000-0000-4000-8000-000000000002": "BV000000-0000-4000-8000-000000000003"},
+          "layers": []}
+       ]}}
+  ],
+  "pages": [
+    {"_class": "MSJSONFileReference", "_ref_class": "MSImmutablePage", "_ref": "pages/A0000000-0000-4000-8000-000000000001"}
+  ]
+}

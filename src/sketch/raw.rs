@@ -69,6 +69,45 @@ pub struct Layer {
     pub include_background_color_in_instance: bool,
     #[serde(default)]
     pub text_behaviour: Option<i64>,
+    /// Container kind in Sketch 2025+: 0 = group, 1 = frame, 2 = graphic.
+    #[serde(default)]
+    pub group_behavior: Option<i64>,
+    /// Sizing in a stack layout (Sketch 2025+): 0 fixed, 1 fit content, 2 fill, 3 relative.
+    #[serde(default)]
+    pub horizontal_sizing: Option<i64>,
+    #[serde(default)]
+    pub vertical_sizing: Option<i64>,
+    #[serde(default)]
+    pub left_padding: f64,
+    #[serde(default)]
+    pub right_padding: f64,
+    #[serde(default)]
+    pub top_padding: f64,
+    #[serde(default)]
+    pub bottom_padding: f64,
+    /// `"{w, h}"`; zero means no minimum.
+    #[serde(default)]
+    pub min_size: Option<String>,
+    /// Stack layout of a container (`MSImmutableFlexGroupLayout`, ...), parsed on demand.
+    #[serde(default)]
+    pub group_layout: Raw,
+    /// A child's options within its parent's stack layout, parsed on demand.
+    #[serde(default)]
+    pub flex_item: Raw,
+    #[serde(default)]
+    pub max_size: Option<String>,
+    /// Sketch 2025+: 0 the default for the kind of layer, 1 clips its content, 2 does not.
+    #[serde(default)]
+    pub clipping_behavior: Option<i64>,
+    /// The shared layer or text style the layer uses.
+    #[serde(rename = "sharedStyleID", default)]
+    pub shared_style_id: Option<String>,
+    /// On a variant set: its properties and their values (`[VariantProperty]`).
+    #[serde(default)]
+    pub variant_properties: Raw,
+    /// On a variant: property id → value id.
+    #[serde(default)]
+    pub variant_specs: Raw,
     /// Symbol instance scale factor (Sketch 69+).
     #[serde(default)]
     pub scale: Option<f64>,
@@ -104,6 +143,35 @@ where
     Ok(Option::<Vec<T>>::deserialize(de)?.unwrap_or_default())
 }
 
+/// A container's stack layout (Sketch 2025+). Enum values were checked against the frames
+/// Sketch itself saved: direction 0 is horizontal; justify 0 start, 1 center, 2 end,
+/// 3 space between; align 0 start, 1 center, 2 end, 3 stretch.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GroupLayout {
+    #[serde(rename = "_class")]
+    pub class: String,
+    pub flex_direction: i64,
+    pub justify_content: i64,
+    pub align_items: i64,
+    pub all_gutters_gap: f64,
+    pub cross_axis_gutter_gap: f64,
+    pub wrapping_enabled: bool,
+}
+
+impl GroupLayout {
+    pub fn is_flex(&self) -> bool {
+        self.class == "MSImmutableFlexGroupLayout"
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FlexItem {
+    pub ignore_layout: bool,
+    pub preserve_space_when_hidden: bool,
+}
+
 /// Reference to another file inside the archive, e.g. `{"_ref": "pages/<uuid>"}`.
 #[derive(Debug, Deserialize)]
 pub struct FileRef {
@@ -136,6 +204,90 @@ pub struct ForeignSymbol {
     pub symbol_master: Layer,
 }
 
+/// A library component with variants (Sketch 2025+). `variantSet` is the document's copy:
+/// a group whose layers are the variant symbol masters that instances refer to.
+/// `originalVariantSet` holds the library's own IDs and is not needed.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignVariantSet {
+    #[serde(default)]
+    pub source_library_name: Option<String>,
+    pub variant_set: Layer,
+}
+
+/// A colour variable (`swatch`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawSwatch {
+    #[serde(rename = "do_objectID", default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: Option<crate::sketch::style::Color>,
+}
+
+/// A shared layer or text style; `value` is a style object.
+#[derive(Debug, Deserialize)]
+pub struct RawSharedStyle {
+    #[serde(rename = "do_objectID", default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: Raw,
+}
+
+/// A `swatchContainer` or `sharedStyleContainer`.
+#[derive(Debug, Deserialize)]
+pub struct Container<T> {
+    #[serde(default = "Vec::new")]
+    pub objects: Vec<T>,
+}
+
+impl<T> Default for Container<T> {
+    fn default() -> Self {
+        Self { objects: Vec::new() }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignSwatch {
+    #[serde(default)]
+    pub source_library_name: Option<String>,
+    #[serde(rename = "remoteSwatchID", default)]
+    pub remote_id: Option<String>,
+    pub local_swatch: RawSwatch,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignStyle {
+    #[serde(default)]
+    pub source_library_name: Option<String>,
+    #[serde(rename = "remoteStyleID", default)]
+    pub remote_id: Option<String>,
+    pub local_shared_style: RawSharedStyle,
+}
+
+/// A property of a variant set (`Size`) and its values (`Small`, `Medium`, ...).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct VariantProperty {
+    #[serde(rename = "do_objectID")]
+    pub id: String,
+    pub name: String,
+    pub values: Vec<VariantValue>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct VariantValue {
+    #[serde(rename = "do_objectID")]
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FontReference {
@@ -153,6 +305,22 @@ pub struct ArchiveDocument {
     pub pages: Vec<FileRef>,
     #[serde(default)]
     pub foreign_symbols: Vec<ForeignSymbol>,
+    #[serde(default)]
+    pub foreign_variant_sets: Vec<ForeignVariantSet>,
+    // Design tokens, kept raw and parsed leniently so a malformed entry cannot stop the
+    // document from loading (see `tokens::Tokens::build`).
+    #[serde(default)]
+    pub shared_swatches: Raw,
+    #[serde(default)]
+    pub layer_styles: Raw,
+    #[serde(default)]
+    pub layer_text_styles: Raw,
+    #[serde(default)]
+    pub foreign_swatches: Raw,
+    #[serde(default)]
+    pub foreign_layer_styles: Raw,
+    #[serde(default)]
+    pub foreign_text_styles: Raw,
     #[serde(default)]
     pub font_references: Vec<FontReference>,
 }

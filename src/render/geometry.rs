@@ -76,6 +76,78 @@ pub(super) fn rect_path(f: Frame, radii: [f64; 4]) -> String {
     )
 }
 
+/// A rectangle with smooth ("squircle") corners, approximated with one cubic per corner:
+/// the curve starts `radius * (1 + smoothing)` from the corner instead of `radius`, while
+/// its control points stay where a circular arc's would be.
+pub(super) fn smooth_rect_path(f: Frame, radii: [f64; 4], smoothing: f64) -> String {
+    const K: f64 = 1.0 - 0.552_284_75;
+    let (x0, y0, w, h) = (f.x, f.y, f.width, f.height);
+    let (x1, y1) = (x0 + w, y0 + h);
+    let max = (w.min(h) / 2.0).max(0.0);
+    let s = smoothing.clamp(0.0, 1.0);
+    // (extent along each edge, control distance from the corner)
+    let [tl, tr, br, bl] = radii.map(|r| {
+        let r = r.clamp(0.0, max);
+        let extent = (r * (1.0 + s)).min(max);
+        (extent, (r * K).min(extent))
+    });
+    let mut d = format!("M{} {}", n(x0 + tl.0), n(y0));
+    let _ = write!(d, "H{}", n(x1 - tr.0));
+    if tr.0 > 0.0 {
+        let _ = write!(
+            d,
+            "C{} {} {} {} {} {}",
+            n(x1 - tr.1),
+            n(y0),
+            n(x1),
+            n(y0 + tr.1),
+            n(x1),
+            n(y0 + tr.0)
+        );
+    }
+    let _ = write!(d, "V{}", n(y1 - br.0));
+    if br.0 > 0.0 {
+        let _ = write!(
+            d,
+            "C{} {} {} {} {} {}",
+            n(x1),
+            n(y1 - br.1),
+            n(x1 - br.1),
+            n(y1),
+            n(x1 - br.0),
+            n(y1)
+        );
+    }
+    let _ = write!(d, "H{}", n(x0 + bl.0));
+    if bl.0 > 0.0 {
+        let _ = write!(
+            d,
+            "C{} {} {} {} {} {}",
+            n(x0 + bl.1),
+            n(y1),
+            n(x0),
+            n(y1 - bl.1),
+            n(x0),
+            n(y1 - bl.0)
+        );
+    }
+    let _ = write!(d, "V{}", n(y0 + tl.0));
+    if tl.0 > 0.0 {
+        let _ = write!(
+            d,
+            "C{} {} {} {} {} {}",
+            n(x0),
+            n(y0 + tl.1),
+            n(x0 + tl.1),
+            n(y0),
+            n(x0 + tl.0),
+            n(y0)
+        );
+    }
+    d.push('Z');
+    d
+}
+
 /// Ellipse inscribed in frame `f`.
 pub(super) fn ellipse_path(f: Frame) -> String {
     let (rx, ry) = (f.width / 2.0, f.height / 2.0);
@@ -169,6 +241,16 @@ mod tests {
             has_curve_to: false,
             corner_radius: 0.0,
         }
+    }
+
+    #[test]
+    fn smooth_corners_start_further_along_the_edge() {
+        let d = smooth_rect_path(frame(0.0, 0.0, 100.0, 40.0), [4.0; 4], 0.5);
+        assert!(d.starts_with("M6 0H94C"), "{d}");
+        assert_eq!(d.matches('C').count(), 4);
+        // Extents are clamped to half the shorter side.
+        let d = smooth_rect_path(frame(0.0, 0.0, 10.0, 10.0), [5.0; 4], 1.0);
+        assert!(d.starts_with("M5 0H5C"), "{d}");
     }
 
     #[test]

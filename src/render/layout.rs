@@ -1,0 +1,295 @@
+//! Stack (flex) layout of Sketch 2025 containers inside symbol instances.
+//!
+//! Sketch saves every layer on a page already laid out, but an instance stores only its own
+//! frame: the layers of its master are laid out again for the instance's size and overrides
+//! (other text, shown or hidden layers, swapped symbols). This module repeats that layout.
+//! The rules were checked against the frames Sketch saved for its own stacks.
+
+use super::Ctx;
+use super::symbols::Overrides;
+use crate::sketch::document::NodeIdx;
+use crate::sketch::raw::{FlexItem, Frame, GroupLayout, parse_point};
+use crate::sketch::style;
+
+const FIT: i64 = 1;
+const FILL: i64 = 2;
+
+/// A child placed by the stack, in layout order.
+struct Item {
+    slot: usize,
+    idx: NodeIdx,
+    width: Option<f64>,
+    height: Option<f64>,
+    fill_main: bool,
+}
+
+/// The stack layout of a container, when it has one that this module lays out.
+pub(super) fn stack_layout(ctx: &Ctx<'_>, idx: NodeIdx) -> Option<GroupLayout> {
+    let layout: GroupLayout = style::parse_raw(&ctx.doc.node(idx).layer.group_layout);
+    (layout.is_flex() && !layout.wrapping_enabled).then_some(layout)
+}
+
+impl Ctx<'_> {
+    /// Frames for the children of the stack container `parent` laid out at `size`, by child
+    /// slot. Children outside the layout (ignoring it) get `None` and keep their constraints;
+    /// hidden children that do not keep their space get `None` too and are not drawn.
+    pub(super) fn stack_frames(
+        &mut self,
+        parent: NodeIdx,
+        layout: &GroupLayout,
+        size: (f64, f64),
+        ov: &Overrides,
+    ) -> Vec<Option<Frame>> {
+        let doc = self.doc;
+        let p = &doc.node(parent).layer;
+        let horizontal = layout.flex_direction == 0;
+        let (w, h) = size;
+        let inner_w = (w - p.left_padding - p.right_padding).max(0.0);
+        let inner_h = (h - p.top_padding - p.bottom_padding).max(0.0);
+        let children = doc.node(parent).children.clone();
+        let mut frames = vec![None; children.len()];
+
+        // The topmost layer in the layer list comes first.
+        let mut items = Vec::new();
+        for (slot, &c) in children.iter().enumerate().rev() {
+            if !self.takes_part(c, ov) {
+                continue;
+            }
+            let (ws, hs) = self.sizing(c, ov);
+            let stored = doc.node(c).frame();
+            let width = match ws {
+                FILL if !horizontal => Some(inner_w),
+                FILL => None,
+                FIT => Some(self.fit_size(c, ov, None, 0).0),
+                _ => Some(stored.width),
+            };
+            items.push(Item {
+                slot,
+                idx: c,
+                width,
+                height: None,
+                fill_main: if horizontal { ws == FILL } else { hs == FILL },
+            });
+        }
+        let gaps = layout.all_gutters_gap * items.len().saturating_sub(1) as f64;
+
+        // Widths of horizontal fills share what the fixed and fitted children leave.
+        if horizontal {
+            let used: f64 = items.iter().filter_map(|i| i.width).sum();
+            let fills = items.iter().filter(|i| i.width.is_none()).count();
+            let share = if fills > 0 {
+                ((inner_w - used - gaps) / fills as f64).max(0.0)
+            } else {
+                0.0
+            };
+            for item in items.iter_mut().filter(|i| i.width.is_none()) {
+                item.width = Some(share);
+            }
+        }
+        // Heights, now that widths (and so text wrapping) are known.
+        for item in &mut items {
+            let (_, hs) = self.sizing(item.idx, ov);
+            let stored = doc.node(item.idx).frame();
+            item.height = match hs {
+                FILL if horizontal => Some(inner_h),
+                FILL => None,
+                FIT => Some(self.fit_size(item.idx, ov, item.width, 0).1),
+                _ => Some(stored.height),
+            };
+        }
+        if !horizontal {
+            let used: f64 = items.iter().filter_map(|i| i.height).sum();
+            let fills = items.iter().filter(|i| i.height.is_none()).count();
+            let share = if fills > 0 {
+                ((inner_h - used - gaps) / fills as f64).max(0.0)
+            } else {
+                0.0
+            };
+            for item in items.iter_mut().filter(|i| i.height.is_none()) {
+                item.height = Some(share);
+            }
+        }
+
+        let main_len = |i: &Item| if horizontal { i.width } else { i.height }.unwrap_or(0.0);
+        let cross_len = |i: &Item| if horizontal { i.height } else { i.width }.unwrap_or(0.0);
+        let (inner_main, inner_cross) = if horizontal {
+            (inner_w, inner_h)
+        } else {
+            (inner_h, inner_w)
+        };
+        let (start_main, start_cross) = if horizontal {
+            (p.left_padding, p.top_padding)
+        } else {
+            (p.top_padding, p.left_padding)
+        };
+        let total: f64 = items.iter().map(main_len).sum::<f64>() + gaps;
+        let free = if items.iter().any(|i| i.fill_main) {
+            0.0
+        } else {
+            inner_main - total
+        };
+        let (mut pos, step) = match layout.justify_content {
+            1 => (start_main + free / 2.0, layout.all_gutters_gap),
+            2 => (start_main + free, layout.all_gutters_gap),
+            3 if items.len() > 1 => (
+                start_main,
+                layout.all_gutters_gap + free.max(0.0) / (items.len() - 1) as f64,
+            ),
+            _ => (start_main, layout.all_gutters_gap),
+        };
+        for item in &items {
+            let (main, cross) = (main_len(item), cross_len(item));
+            let cross_pos = match layout.align_items {
+                1 => start_cross + (inner_cross - cross) / 2.0,
+                2 => start_cross + inner_cross - cross,
+                _ => start_cross,
+            };
+            frames[item.slot] = Some(if horizontal {
+                Frame {
+                    x: pos,
+                    y: cross_pos,
+                    width: main,
+                    height: cross,
+                }
+            } else {
+                Frame {
+                    x: cross_pos,
+                    y: pos,
+                    width: cross,
+                    height: main,
+                }
+            });
+            pos += main + step;
+        }
+        frames
+    }
+
+    /// Whether a child is placed by its parent's stack: not set to ignore the layout, and
+    /// visible or keeping its space while hidden.
+    fn takes_part(&self, idx: NodeIdx, ov: &Overrides) -> bool {
+        let node = self.doc.node(idx);
+        let item: FlexItem = style::parse_raw(&node.layer.flex_item);
+        if item.ignore_layout {
+            return false;
+        }
+        let preserve = node
+            .id_str()
+            .and_then(|id| ov.get_bool(id, "preservesSpaceWhenHidden"))
+            .unwrap_or(item.preserve_space_when_hidden);
+        preserve || self.is_visible(idx, ov)
+    }
+
+    /// Horizontal and vertical sizing, after `horizontalSizing`/`verticalSizing` overrides.
+    fn sizing(&self, idx: NodeIdx, ov: &Overrides) -> (i64, i64) {
+        let node = self.doc.node(idx);
+        let id = node.id_str().unwrap_or("");
+        (
+            ov.get_i64(id, "horizontalSizing")
+                .or(node.layer.horizontal_sizing)
+                .unwrap_or(0),
+            ov.get_i64(id, "verticalSizing")
+                .or(node.layer.vertical_sizing)
+                .unwrap_or(0),
+        )
+    }
+
+    /// Whether an override reaches the layer or anything inside it.
+    fn touched(&self, idx: NodeIdx, ov: &Overrides) -> bool {
+        let doc = self.doc;
+        std::iter::once(idx)
+            .chain(doc.descendants(idx))
+            .filter_map(|i| doc.node(i).id_str())
+            .any(|id| ov.targets(id))
+    }
+
+    /// The size a layer takes when sized to fit its content, given its width when that is
+    /// already decided (for wrapping text). Layers no override reaches keep the size Sketch
+    /// saved, so measuring differences cannot move them.
+    fn fit_size(&mut self, idx: NodeIdx, ov: &Overrides, width: Option<f64>, depth: usize) -> (f64, f64) {
+        let doc = self.doc;
+        let node = doc.node(idx);
+        let stored = node.frame();
+        let same_width = width.is_none_or(|w| (w - stored.width).abs() < 0.5);
+        if (same_width && !self.touched(idx, ov)) || depth > super::MAX_SYMBOL_DEPTH {
+            return (stored.width, stored.height);
+        }
+        match node.class() {
+            "text" => {
+                let wraps = self.text_wraps(idx, ov);
+                let (w, h) = self.text_size(idx, ov, width);
+                (if wraps { width.unwrap_or(stored.width) } else { w }, h)
+            }
+            "symbolInstance" => {
+                let id = node.id_str().unwrap_or("");
+                let Some(master) = self.instance_master(idx, ov) else {
+                    return (stored.width, stored.height);
+                };
+                let inner = Overrides::from_instance(doc, idx).with_outer(ov, id);
+                match stack_layout(self, master) {
+                    Some(layout) => {
+                        self.content_size(master, &layout, &inner, (stored.width, stored.height), depth + 1)
+                    }
+                    None => (stored.width, stored.height),
+                }
+            }
+            _ => match stack_layout(self, idx) {
+                Some(layout) => self.content_size(idx, &layout, ov, (stored.width, stored.height), depth + 1),
+                None => (stored.width, stored.height),
+            },
+        }
+    }
+
+    /// Size of a stack container fitted to its children: per axis, the content plus padding
+    /// where the container fits its content, else `stored`; never below its minimum size.
+    fn content_size(
+        &mut self,
+        idx: NodeIdx,
+        layout: &GroupLayout,
+        ov: &Overrides,
+        stored: (f64, f64),
+        depth: usize,
+    ) -> (f64, f64) {
+        let doc = self.doc;
+        let horizontal = layout.flex_direction == 0;
+        let mut main: f64 = 0.0;
+        let mut cross: f64 = 0.0;
+        let mut count = 0usize;
+        for c in doc.node(idx).children.clone() {
+            if !self.takes_part(c, ov) {
+                continue;
+            }
+            let (ws, hs) = self.sizing(c, ov);
+            let saved = doc.node(c).frame();
+            let fitted = (ws == FIT || hs == FIT).then(|| self.fit_size(c, ov, None, depth));
+            let w = if ws == FIT {
+                fitted.map_or(saved.width, |f| f.0)
+            } else {
+                saved.width
+            };
+            let h = if hs == FIT {
+                fitted.map_or(saved.height, |f| f.1)
+            } else {
+                saved.height
+            };
+            let (m, x) = if horizontal { (w, h) } else { (h, w) };
+            main += m;
+            cross = cross.max(x);
+            count += 1;
+        }
+        main += layout.all_gutters_gap * count.saturating_sub(1) as f64;
+        let layer = &doc.node(idx).layer;
+        let pad_w = layer.left_padding + layer.right_padding;
+        let pad_h = layer.top_padding + layer.bottom_padding;
+        let (content_w, content_h) = if horizontal {
+            (main + pad_w, cross + pad_h)
+        } else {
+            (cross + pad_w, main + pad_h)
+        };
+        let (ws, hs) = (layer.horizontal_sizing.unwrap_or(0), layer.vertical_sizing.unwrap_or(0));
+        let (min_w, min_h) = layer.min_size.as_deref().and_then(parse_point).unwrap_or((0.0, 0.0));
+        (
+            if ws == FIT { content_w.max(min_w) } else { stored.0 },
+            if hs == FIT { content_h.max(min_h) } else { stored.1 },
+        )
+    }
+}
