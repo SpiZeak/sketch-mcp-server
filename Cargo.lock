@@ -1301,6 +1301,7 @@ dependencies = [
  "axum",
  "base64",
  "harfrust",
+ "imagesize",
  "resvg",
  "rmcp",
  "schemars",

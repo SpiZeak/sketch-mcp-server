@@ -462,3 +462,39 @@ fn wrapping_stacks_start_new_lines_inside_instances() {
     assert!(s.contains(r#"<g transform="translate(100 0)">"#), "{s}");
     assert!(!s.contains("translate(0 25)"), "{s}");
 }
+
+#[test]
+fn png_output_embeds_images_at_their_drawn_size() {
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(400, 200).unwrap();
+    pixmap.fill(resvg::tiny_skia::Color::from_rgba8(0, 0, 255, 255));
+    let data = base64::engine::general_purpose::STANDARD.encode(pixmap.encode_png().unwrap());
+    let d = page(json!([
+        {"_class": "bitmap", "do_objectID": "B", "name": "Photo", "frame": {"x": 0, "y": 0, "width": 40, "height": 20},
+         "image": {"data": {"_data": data}}}
+    ]));
+    let embedded = |svg: &str| -> (usize, usize) {
+        let start = svg.find("base64,").expect("an embedded image") + "base64,".len();
+        let end = start + svg[start..].find('"').unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&svg[start..end])
+            .unwrap();
+        let size = imagesize::blob_size(&bytes).unwrap();
+        (size.width, size.height)
+    };
+    let png = |scale: f64| {
+        let opts = RenderOptions {
+            format: Format::Png,
+            scale,
+            max_size: 1000,
+        };
+        render(&d, d.find("B").unwrap(), &opts).unwrap()
+    };
+    assert_eq!(embedded(&png(1.0).svg), (40, 20), "resampled to the pixels it covers");
+    assert_eq!(embedded(&png(4.0).svg), (160, 80), "at the render's pixel density");
+    assert_eq!(embedded(&png(10.0).svg), (400, 200), "never enlarged");
+    let original = svg(&d, "B");
+    assert!(
+        !original.contains("base64,"),
+        "SVG output uses a placeholder, as before: {original}"
+    );
+}

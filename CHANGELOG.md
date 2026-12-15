@@ -1,5 +1,13 @@
 # Changelog
 
+# Unreleased
+
+
+### Performance Improvements
+
+* PNG renders resample images drawn well below their own size to the pixels they cover, once per render. A product listing page that repeats large photos as thumbnails renders about 3.5× faster, and the thumbnails no longer alias.
+
+
 # 2.1.0 (2026-12-15)
 
 

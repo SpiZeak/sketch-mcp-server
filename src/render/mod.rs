@@ -2,6 +2,7 @@
 
 pub(crate) mod fonts;
 mod geometry;
+mod images;
 mod layout;
 mod paint;
 mod symbols;
@@ -95,6 +96,8 @@ pub fn render(doc: &Document, idx: NodeIdx, opts: &RenderOptions) -> Result<Rend
     let mut ctx = Ctx {
         doc,
         embed_images: opts.format == Format::Png,
+        raster_scale: (opts.format == Format::Png).then(|| raster_scale(view.width, view.height, opts)),
+        resampled: HashMap::new(),
         defs: String::new(),
         next_id: 0,
         assets: None,
@@ -163,7 +166,8 @@ fn page_bounds(doc: &Document, page: NodeIdx) -> Option<Frame> {
     })
 }
 
-fn rasterize(svg: &str, w: f64, h: f64, opts: &RenderOptions, fonts: Arc<FontSet>) -> Result<Png, String> {
+/// Pixels per unit of a `w`×`h` render: the requested scale, reduced to fit `max_size`.
+fn raster_scale(w: f64, h: f64, opts: &RenderOptions) -> f64 {
     let mut scale = if opts.scale.is_finite() {
         opts.scale.clamp(0.01, 16.0)
     } else {
@@ -173,6 +177,11 @@ fn rasterize(svg: &str, w: f64, h: f64, opts: &RenderOptions, fonts: Arc<FontSet
     if longest * scale > f64::from(opts.max_size) {
         scale = f64::from(opts.max_size) / longest;
     }
+    scale
+}
+
+fn rasterize(svg: &str, w: f64, h: f64, opts: &RenderOptions, fonts: Arc<FontSet>) -> Result<Png, String> {
+    let scale = raster_scale(w, h, opts);
     let pw = ((w * scale).round() as u32).max(1);
     let ph = ((h * scale).round() as u32).max(1);
     if u64::from(pw) * u64::from(ph) > MAX_PIXELS {
@@ -315,6 +324,10 @@ fn transform_attr(frame: Frame, layer: &Layer) -> String {
 struct Ctx<'a> {
     doc: &'a Document,
     embed_images: bool,
+    /// Pixels per unit of the PNG being rendered; `None` for SVG output.
+    raster_scale: Option<f64>,
+    /// Resampled images by (archive reference, width, height), for this render.
+    resampled: HashMap<(String, u32, u32), Arc<str>>,
     defs: String,
     next_id: usize,
     assets: Option<AssetReader>,
@@ -384,9 +397,10 @@ impl Ctx<'_> {
             self.warn("Skipped an image in an unsupported format (only PNG, JPEG, GIF and WebP render)");
             return None;
         };
-        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let key = image.get("_ref").and_then(Value::as_str);
+        let uri = self.image_uri(key, mime, &bytes, w, h, aspect);
         Some(format!(
-            r#"<image width="{}" height="{}" preserveAspectRatio="{aspect}" xlink:href="data:{mime};base64,{data}"/>"#,
+            r#"<image width="{}" height="{}" preserveAspectRatio="{aspect}" xlink:href="{uri}"/>"#,
             n(w),
             n(h)
         ))

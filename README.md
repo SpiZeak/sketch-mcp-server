@@ -187,7 +187,9 @@ which matters on machines with thousands of fonts. A render's metadata lists any
 approximations as `warnings`.
 
 Text is measured by shaping it (with [HarfRust](https://github.com/harfbuzz/harfrust)), so
-wrapping and stack layout account for kerning and ligatures.
+wrapping and stack layout account for kerning and ligatures. For PNG output, images drawn well
+below their own size are resampled once per render to the pixels they cover, so pages that
+repeat large photos as thumbnails render several times faster and without aliasing.
 
 The renderer does not yet handle text on paths, angular gradients (drawn as linear),
 background blur, or inner shadows.
