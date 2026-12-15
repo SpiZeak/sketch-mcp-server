@@ -1300,6 +1300,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64",
+ "harfrust",
  "resvg",
  "rmcp",
  "schemars",

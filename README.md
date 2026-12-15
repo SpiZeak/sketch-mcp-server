@@ -177,7 +177,7 @@ PNGs are rendered with [resvg](https://github.com/linebender/resvg). The rendere
 - embedded bitmaps
 - styled text runs, with wrapping for fixed-width text, including CJK
 - symbol instances, with text and nested-symbol overrides, instance `scale`, and resizing constraints
-- Sketch 2025+ frames (fills, borders, corner radii, smooth corners, per-side borders, clipping), tints on graphics and instances, and stack layout inside instances, laid out again for their size and overrides
+- Sketch 2025+ frames (fills, borders, corner radii, smooth corners, per-side borders, clipping), tints on graphics and instances, and stack layout inside instances (wrapping stacks included), laid out again for their size and overrides
 - overrides of visibility, tint, text colour and alignment, and fill and border colours
 
 Fonts come from the system, `SKETCH_MCP_FONT_DIRS`, fonts embedded in the document, and fonts
@@ -186,9 +186,11 @@ missing, a short list of likely fallbacks is searched instead of every installed
 which matters on machines with thousands of fonts. A render's metadata lists any
 approximations as `warnings`.
 
+Text is measured by shaping it (with [HarfRust](https://github.com/harfbuzz/harfrust)), so
+wrapping and stack layout account for kerning and ligatures.
+
 The renderer does not yet handle text on paths, angular gradients (drawn as linear),
-background blur, inner shadows, stacks that wrap onto several rows, or kerning when measuring
-text.
+background blur, or inner shadows.
 
 ## Sketch 2025 and newer
 

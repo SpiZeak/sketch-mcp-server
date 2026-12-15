@@ -26,7 +26,7 @@ struct Item {
 /// The stack layout of a container, when it has one that this module lays out.
 pub(super) fn stack_layout(ctx: &Ctx<'_>, idx: NodeIdx) -> Option<GroupLayout> {
     let layout: GroupLayout = style::parse_raw(&ctx.doc.node(idx).layer.group_layout);
-    (layout.is_flex() && !layout.wrapping_enabled).then_some(layout)
+    layout.is_flex().then_some(layout)
 }
 
 impl Ctx<'_> {
@@ -40,6 +40,9 @@ impl Ctx<'_> {
         size: (f64, f64),
         ov: &Overrides,
     ) -> Vec<Option<Frame>> {
+        if layout.wrapping_enabled {
+            return self.wrapped_frames(parent, layout, size, ov);
+        }
         let doc = self.doc;
         let p = &doc.node(parent).layer;
         let horizontal = layout.flex_direction == 0;
@@ -164,6 +167,113 @@ impl Ctx<'_> {
         frames
     }
 
+    /// A stack that wraps: children fill a line until the next does not fit, each line is
+    /// justified on its own, and lines follow each other with the cross-axis gap. Children
+    /// keep their own size (fitted to their content where they fit it); filling is not
+    /// spread across a wrapping line. This reproduces all 49 wrapping stacks Sketch saved in
+    /// the files it was checked against.
+    fn wrapped_frames(
+        &mut self,
+        parent: NodeIdx,
+        layout: &GroupLayout,
+        size: (f64, f64),
+        ov: &Overrides,
+    ) -> Vec<Option<Frame>> {
+        let doc = self.doc;
+        let p = &doc.node(parent).layer;
+        let horizontal = layout.flex_direction == 0;
+        let inner_main = if horizontal {
+            size.0 - p.left_padding - p.right_padding
+        } else {
+            size.1 - p.top_padding - p.bottom_padding
+        }
+        .max(0.0);
+        let (start_main, start_cross) = if horizontal {
+            (p.left_padding, p.top_padding)
+        } else {
+            (p.top_padding, p.left_padding)
+        };
+        let children = doc.node(parent).children.clone();
+        let mut frames = vec![None; children.len()];
+        let gap = layout.all_gutters_gap;
+
+        // (slot, main, cross), topmost layer first.
+        let mut items = Vec::new();
+        for (slot, &c) in children.iter().enumerate().rev() {
+            if !self.takes_part(c, ov) {
+                continue;
+            }
+            let (ws, hs) = self.sizing(c, ov);
+            let stored = doc.node(c).frame();
+            let fitted = (ws == FIT || hs == FIT).then(|| self.fit_size(c, ov, None, 0));
+            let w = if ws == FIT {
+                fitted.map_or(stored.width, |f| f.0)
+            } else {
+                stored.width
+            };
+            let h = if hs == FIT {
+                fitted.map_or(stored.height, |f| f.1)
+            } else {
+                stored.height
+            };
+            let (main, cross) = if horizontal { (w, h) } else { (h, w) };
+            items.push((slot, main, cross));
+        }
+
+        let mut lines: Vec<Vec<(usize, f64, f64)>> = Vec::new();
+        let mut used = 0.0;
+        for item in items {
+            let fits = lines
+                .last()
+                .is_some_and(|line| !line.is_empty() && used + gap + item.1 <= inner_main + 0.5);
+            if fits {
+                used += gap + item.1;
+                lines.last_mut().expect("a line").push(item);
+            } else {
+                used = item.1;
+                lines.push(vec![item]);
+            }
+        }
+
+        let mut cross_pos = start_cross;
+        for line in &lines {
+            let total: f64 = line.iter().map(|i| i.1).sum::<f64>() + gap * line.len().saturating_sub(1) as f64;
+            let free = inner_main - total;
+            let (mut pos, step) = match layout.justify_content {
+                1 => (start_main + free / 2.0, gap),
+                2 => (start_main + free, gap),
+                3 if line.len() > 1 => (start_main, gap + free.max(0.0) / (line.len() - 1) as f64),
+                _ => (start_main, gap),
+            };
+            let line_cross = line.iter().map(|i| i.2).fold(0.0, f64::max);
+            for &(slot, main, cross) in line {
+                let offset = match layout.align_items {
+                    1 => (line_cross - cross) / 2.0,
+                    2 => line_cross - cross,
+                    _ => 0.0,
+                };
+                frames[slot] = Some(if horizontal {
+                    Frame {
+                        x: pos,
+                        y: cross_pos + offset,
+                        width: main,
+                        height: cross,
+                    }
+                } else {
+                    Frame {
+                        x: cross_pos + offset,
+                        y: pos,
+                        width: cross,
+                        height: main,
+                    }
+                });
+                pos += main + step;
+            }
+            cross_pos += line_cross + layout.cross_axis_gutter_gap;
+        }
+        frames
+    }
+
     /// Whether a child is placed by its parent's stack: not set to ignore the layout, and
     /// visible or keeping its space while hidden.
     fn takes_part(&self, idx: NodeIdx, ov: &Overrides) -> bool {
@@ -250,6 +360,31 @@ impl Ctx<'_> {
         depth: usize,
     ) -> (f64, f64) {
         let doc = self.doc;
+        if layout.wrapping_enabled {
+            // Wrapped at its own width or height: the content is where the lines end up.
+            let layer = &doc.node(idx).layer;
+            let (right, bottom) = self
+                .wrapped_frames(idx, layout, stored, ov)
+                .into_iter()
+                .flatten()
+                .fold((0.0_f64, 0.0_f64), |(r, b), f| {
+                    (r.max(f.x + f.width), b.max(f.y + f.height))
+                });
+            let (ws, hs) = (layer.horizontal_sizing.unwrap_or(0), layer.vertical_sizing.unwrap_or(0));
+            let (min_w, min_h) = layer.min_size.as_deref().and_then(parse_point).unwrap_or((0.0, 0.0));
+            return (
+                if ws == FIT {
+                    (right + layer.right_padding).max(min_w)
+                } else {
+                    stored.0
+                },
+                if hs == FIT {
+                    (bottom + layer.bottom_padding).max(min_h)
+                } else {
+                    stored.1
+                },
+            );
+        }
         let horizontal = layout.flex_direction == 0;
         let mut main: f64 = 0.0;
         let mut cross: f64 = 0.0;

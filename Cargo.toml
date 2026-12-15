@@ -12,6 +12,8 @@ keywords = ["sketch", "mcp", "design-to-code"]
 anyhow = "1.0.105"
 axum = "0.8"
 base64 = "0.23.1"
+# Already built for resvg's text layout; shapes text to measure it the way it renders.
+harfrust = "0.16"
 resvg = "0.51"
 # chrono is left out of the defaults because of RUSTSEC-2026-0543.
 rmcp = { version = "3.15", default-features = false, features = ["macros", "server", "transport-io", "transport-streamable-http-server"] }

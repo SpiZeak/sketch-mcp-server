@@ -59,6 +59,8 @@ pub(crate) struct FontSet {
     pub cjk_family: Option<String>,
     fallback: Vec<(FontKey, fontdb::ID)>,
     memo: Mutex<HashMap<char, Option<FontKey>>>,
+    /// Faces prepared for shaping, by face; `None` when a face cannot be parsed.
+    shaping: Mutex<HashMap<fontdb::ID, Option<harfrust::Font>>>,
 }
 
 impl std::fmt::Debug for FontSet {
@@ -119,7 +121,24 @@ impl FontSet {
             cjk_family: cjk.first().cloned(),
             fallback,
             memo: Mutex::new(HashMap::new()),
+            shaping: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The face `id` ready for shaping, parsed once per font set.
+    fn shaping_font(&self, id: fontdb::ID) -> Option<harfrust::Font> {
+        let mut cache = self.shaping.lock().unwrap_or_else(PoisonError::into_inner);
+        cache
+            .entry(id)
+            .or_insert_with(|| {
+                self.db
+                    .with_face_data(id, |data, index| {
+                        let bytes: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(data.to_vec());
+                        harfrust::Font::new(bytes, index)
+                    })
+                    .flatten()
+            })
+            .clone()
     }
 
     fn has_family(&self, name: &str) -> Option<&String> {
@@ -349,23 +368,17 @@ pub(crate) fn resolve_font(fonts: Option<&FontSet>, ps_name: &str) -> FontFace {
     }
 }
 
-/// Advance width of `text` at `size` in the installed face closest to `face`, from the
-/// font's horizontal metrics (no kerning or shaping). `None` when no face matches.
+/// Width of `text` at `size` in the installed face closest to `face`: shaped, so kerning,
+/// ligatures and contextual forms count as they do when the text renders, falling back to
+/// the font's plain advances. `None` when no face matches.
 pub(crate) fn advance_width(set: &FontSet, face: &FontFace, text: &str, size: f64) -> Option<f64> {
     use skrifa::MetadataProvider;
     use skrifa::instance::{LocationRef, Size};
 
-    let families = [fontdb::Family::Name(&face.family)];
-    let id = set.db.query(&fontdb::Query {
-        families: &families,
-        weight: fontdb::Weight(face.weight),
-        stretch: fontdb::Stretch::Normal,
-        style: if face.italic {
-            fontdb::Style::Italic
-        } else {
-            fontdb::Style::Normal
-        },
-    })?;
+    let id = matching_face(set, face)?;
+    if let Some(width) = shaped_width(set, id, text, size) {
+        return Some(width);
+    }
     set.db
         .with_face_data(id, |data, index| {
             let font = skrifa::FontRef::from_index(data, index).ok()?;
@@ -378,6 +391,36 @@ pub(crate) fn advance_width(set: &FontSet, face: &FontFace, text: &str, size: f6
             Some(f64::from(width))
         })
         .flatten()
+}
+
+/// Shaped width of `text` in face `id`; harfrust works in font units, scaled here to `size`.
+fn shaped_width(set: &FontSet, id: fontdb::ID, text: &str, size: f64) -> Option<f64> {
+    let font = set.shaping_font(id)?;
+    let upem = f64::from(font.units_per_em());
+    if upem <= 0.0 {
+        return None;
+    }
+    let shaper = harfrust::ShaperFont::new(&font);
+    let mut buffer = harfrust::Buffer::new();
+    buffer.push_str(text);
+    buffer.guess_segment_properties();
+    harfrust::shape(&shaper, &mut buffer, harfrust::ShapeOptions::new()).ok()?;
+    let units: i64 = buffer.glyph_positions().iter().map(|p| i64::from(p.x_advance)).sum();
+    Some(units as f64 * size / upem)
+}
+
+fn matching_face(set: &FontSet, face: &FontFace) -> Option<fontdb::ID> {
+    let families = [fontdb::Family::Name(&face.family)];
+    set.db.query(&fontdb::Query {
+        families: &families,
+        weight: fontdb::Weight(face.weight),
+        stretch: fontdb::Stretch::Normal,
+        style: if face.italic {
+            fontdb::Style::Italic
+        } else {
+            fontdb::Style::Normal
+        },
+    })
 }
 
 pub(crate) fn has_cjk(text: &str) -> bool {
@@ -397,6 +440,33 @@ mod tests {
         assert!(family_candidates("PingFangSC").iter().any(|c| c == "PingFang SC"));
         assert!(family_candidates("SFProText").iter().any(|c| c == "SF Pro Text"));
         assert_eq!(family_candidates("Arial"), vec!["Arial".to_string()]);
+    }
+
+    #[test]
+    fn measures_text_by_shaping_embedded_fonts() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test.sketch");
+        let doc = crate::sketch::loader::load_path(&path).unwrap();
+        let set = document_fonts(&doc);
+        let (id, family) = set
+            .db
+            .faces()
+            .find(|f| matches!(f.source, fontdb::Source::Binary(_)))
+            .map(|f| (f.id, f.families[0].0.clone()))
+            .expect("the fixture embeds fonts");
+        let shaped = shaped_width(&set, id, "Hello", 20.0).expect("embedded face shapes");
+        assert!(shaped > 20.0 && shaped < 100.0, "{shaped}");
+        assert_eq!(shaped_width(&set, id, "", 20.0), Some(0.0));
+        let face = FontFace {
+            family,
+            weight: 400,
+            italic: false,
+            exact: true,
+        };
+        let measured = advance_width(&set, &face, "Hello", 20.0).unwrap();
+        assert!(measured > 0.0);
+        // Twice the size, twice the width.
+        let double = shaped_width(&set, id, "Hello", 40.0).unwrap();
+        assert!((double - 2.0 * shaped).abs() < 1e-6);
     }
 
     #[test]

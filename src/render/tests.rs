@@ -430,3 +430,35 @@ fn zero_size_nodes_are_rejected() {
         .is_err()
     );
 }
+
+#[test]
+fn wrapping_stacks_start_new_lines_inside_instances() {
+    let chip = |id: &str, w: f64| {
+        json!({"_class": "rectangle", "do_objectID": id, "name": id, "frame": {"x": 0, "y": 0, "width": w, "height": 20},
+               "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(0.0, 1.0, 0.0)}]}})
+    };
+    // Topmost first: C, B, A. 40 + 10 + 40 fits in 100; the third chip wraps.
+    let d = page(json!([
+        {"_class": "symbolMaster", "do_objectID": "M", "name": "Chips", "symbolID": "S", "groupBehavior": 1,
+         "groupLayout": {"_class": "MSImmutableFlexGroupLayout", "flexDirection": 0, "justifyContent": 0, "alignItems": 0,
+                         "allGuttersGap": 10, "crossAxisGutterGap": 5, "wrappingEnabled": true},
+         "frame": {"x": 0, "y": 0, "width": 100, "height": 45},
+         "layers": [chip("A", 40.0), chip("B", 40.0), chip("C", 40.0)]},
+        {"_class": "symbolInstance", "do_objectID": "I", "symbolID": "S", "frame": {"x": 0, "y": 100, "width": 100, "height": 45}},
+        {"_class": "symbolInstance", "do_objectID": "WIDE", "symbolID": "S", "frame": {"x": 0, "y": 200, "width": 200, "height": 45}}
+    ]));
+    // C and B share the first line; A wraps below with the cross-axis gap.
+    let s = svg(&d, "I");
+    assert!(
+        s.contains(r#"<g transform="translate(50 0)">"#),
+        "B after C and the gap: {s}"
+    );
+    assert!(
+        s.contains(r#"<g transform="translate(0 25)">"#),
+        "A on the second line: {s}"
+    );
+    // Wide enough for all three on one line.
+    let s = svg(&d, "WIDE");
+    assert!(s.contains(r#"<g transform="translate(100 0)">"#), "{s}");
+    assert!(!s.contains("translate(0 25)"), "{s}");
+}
