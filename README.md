@@ -1,279 +1,237 @@
 # Sketch MCP Server
 
-**English** | [中文](./README.cn.md)
+An MCP server that loads Sketch design files and gives AI tools their structure, styles,
+text and rendered images, for design-to-code workflows.
 
-A Sketch file processing server based on Model Context Protocol (MCP), designed for AI tools to intelligently analyze Sketch design files and generate code.
+Version 2 is a Rust rewrite of the original TypeScript server. It keeps the same 17 tool
+names, fixes that server's bugs, and renders real PNGs. See
+[Migrating from 1.x](#migrating-from-1x) for what changed. The 1.x npm package is no longer
+maintained.
 
-## ✨ Core Features
+## Install
 
-- 🎨 **Sketch File Analysis**: Comprehensive parsing of Sketch files, extracting nodes, styles, hierarchies, and complete information
-- 🚀 **Smart Token Optimization**: Up to 90% token consumption reduction, significantly lowering AI call costs
-- 🔍 **Intelligent Query System**: 16 professional tools for efficient discovery and analysis of design elements
-- 🎯 **Symbol Component Support**: Complete Symbol Master and Instance processing capabilities
-- 🖼️ **Visual Rendering**: Render design nodes as SVG/PNG images for AI analysis
-- 📊 **Detailed Statistical Analysis**: Comprehensive statistics for documents and nodes
-- 🔧 **CLI Tool Support**: Support for direct npx calls without installation
+### Prebuilt binary
 
-## 📦 Installation
+Each [release](https://github.com/SpiZeak/sketch-mcp-server/releases) has a single
+self-contained binary per platform, with a `.sha256` file next to it:
 
-### Global Installation (Recommended)
-
-```bash
-npm install -g sketch-mcp-server
-```
-
-### Using npx (No Installation Required)
-
-```bash
-npx sketch-mcp-server
-```
-
-### Local Project Installation
+| Platform | Asset |
+|---|---|
+| macOS, Apple silicon | `sketch-mcp-server-aarch64-apple-darwin` |
+| macOS, Intel | `sketch-mcp-server-x86_64-apple-darwin` |
+| Linux x86_64 (static) | `sketch-mcp-server-x86_64-unknown-linux-musl` |
+| Linux arm64 (static) | `sketch-mcp-server-aarch64-unknown-linux-musl` |
+| Windows x86_64 | `sketch-mcp-server-x86_64-pc-windows-msvc.exe` |
 
 ```bash
-npm install sketch-mcp-server
+curl -fL -o ~/.local/bin/sketch-mcp-server \
+  https://github.com/SpiZeak/sketch-mcp-server/releases/latest/download/sketch-mcp-server-aarch64-apple-darwin
+chmod +x ~/.local/bin/sketch-mcp-server
 ```
 
-## 🚀 Quick Start
+The macOS binaries are not notarized. Downloading with `curl` avoids Gatekeeper's
+quarantine; if you download through a browser, run
+`xattr -d com.apple.quarantine sketch-mcp-server` once.
 
-### Command Line Launch
+### From source
+
+Requires a Rust toolchain (edition 2024).
 
 ```bash
-# Start MCP server (stdio mode)
-sketch-mcp-server
-
-# Or use npx
-npx sketch-mcp-server
+cargo install --git https://github.com/SpiZeak/sketch-mcp-server sketch-mcp-server
+# or, from a checkout:
+cargo install --path crates/sketch-mcp-server
 ```
 
-### AI Tool Integration
+This puts `sketch-mcp-server` in `~/.cargo/bin`.
 
-This server is designed for the following AI development environments:
+## Use with an MCP client
 
-- **Trae AI**: As an MCP server for Sketch file analysis
-- **Cursor**: Configure as MCP tool for design-to-code workflow
-- **Claude Desktop**: For Sketch file processing and analysis
+stdio (the default):
 
-### Trae AI Configuration Example
+```bash
+claude mcp add sketch -- sketch-mcp-server
+```
 
-Add MCP server configuration in Trae AI:
+```json
+{
+  "mcpServers": {
+    "sketch-mcp-server": { "command": "sketch-mcp-server" }
+  }
+}
+```
+
+Use the binary's full path if it is not on the client's `PATH`.
+
+### Without installing (macOS and Linux)
+
+MCP clients start a local command, so a config cannot point at a download URL directly.
+This config downloads the release binary for your platform on first start, caches it in
+`~/.cache/sketch-mcp-server/<version>/`, and runs the cached copy afterwards. Change
+`v=` to move to another release.
 
 ```json
 {
   "mcpServers": {
     "sketch-mcp-server": {
-      "command": "npx",
-      "args": ["sketch-mcp-server"]
+      "command": "sh",
+      "args": [
+        "-c",
+        "v=v2.0.0; b=${XDG_CACHE_HOME:-$HOME/.cache}/sketch-mcp-server/$v/sketch-mcp-server; [ -x $b ] || { t=$(uname -m | sed s/arm64/aarch64/)-$(uname -s | sed -e s/Darwin/apple-darwin/ -e s/Linux/unknown-linux-musl/); mkdir -p ${b%/*} && curl -fsSL -o $b.part https://github.com/SpiZeak/sketch-mcp-server/releases/download/$v/sketch-mcp-server-$t && chmod +x $b.part && mv $b.part $b; } && exec $b"
+      ]
     }
   }
 }
 ```
 
-## 🛠️ Tool List
+The script assumes the cache path has no spaces.
 
-### 📁 File Loading Tools
-
-| Tool Name | Description |
-|-----------|-------------|
-| `loadSketchByPath` | Load Sketch file from file system |
-| `loadSketchByConfig` | Load Sketch data from configuration object |
-
-### 📊 Document Structure Tools
-
-| Tool Name | Description | Optimization Features |
-|-----------|-------------|----------------------|
-| `getDocumentStructure` | Get complete document hierarchy | 🚀 Supports field filtering and summary mode |
-| `getPageStructure` | Get single page structure | - |
-| `listPages` | List all page basic information | - |
-
-### 🎯 Node Query Tools
-
-| Tool Name | Description | Token Optimization |
-|-----------|-------------|-------------------|
-| `getNodesSummary` | **Smart Node Summary** | 🔥 80-90% Token Reduction |
-| `listNodes` | List nodes (with filtering support) | - |
-| `listNodesByPage` | List nodes by page | - |
-| `findNodesByName` | Search nodes by name | - |
-
-### 🔍 Detailed Information Tools
-
-| Tool Name | Description |
-|-----------|-------------|
-| `getNodeInfo` | Get detailed information for single node |
-| `getMultipleNodeInfo` | Batch get node information (up to 100) |
-| `getNodePosition` | Get node position information |
-
-### 🔄 Symbol Component Tools
-
-| Tool Name | Description |
-|-----------|-------------|
-| `getSymbolMasters` | Get all Symbol Masters |
-| `getSymbolInstances` | Get all Symbol Instances |
-| `getSymbolMasterBySymbolID` | Find Master by Symbol ID |
-| `getSymbolInstanceStyles` | Get instance styles (including override styles) |
-
-### 🎨 Visualization Tools
-
-| Tool Name | Description |
-|-----------|-------------|
-| `renderNodeAsBase64` | Render node as image (SVG/PNG) |
-
-## 💡 Token Optimization Strategy
-
-### Data Volume Comparison
-
-| Tool/Mode | Token Reduction | Use Case |
-|-----------|----------------|----------|
-| `getNodesSummary` | 80-90% | Initial analysis, understanding overall structure |
-| `getDocumentStructure` (summary mode) | 70-85% | Quick document structure overview |
-| `getDocumentStructure` (field filtering) | 30-50% | Structural analysis |
-| Full mode | 0% | Detailed design requirements |
-
-### Recommended Workflow
-
-1. **🔍 Quick Analysis**: Use `getNodesSummary` to understand overall design structure
-2. **📋 Structure Analysis**: Use field-filtered `getDocumentStructure` to get hierarchical relationships
-3. **🎯 Detailed Information**: Get detailed information for specific nodes as needed
-4. **👁️ Visual Verification**: Render key components to confirm effects
-
-## 📝 Usage Examples
-
-### Basic Workflow
-
-```javascript
-// 1. Load Sketch file
-{
-  "name": "loadSketchByPath",
-  "arguments": {
-    "path": "/path/to/design.sketch"
-  }
-}
-
-// 2. Get smart summary (save 80-90% tokens)
-{
-  "name": "getNodesSummary",
-  "arguments": {
-    "groupBy": "type",
-    "includeStats": true,
-    "maxSamples": 5
-  }
-}
-
-// 3. Get detailed information for specific nodes
-{
-  "name": "getMultipleNodeInfo",
-  "arguments": {
-    "nodeIds": ["button-id", "text-id"]
-  }
-}
-
-// 4. Render node as image
-{
-  "name": "renderNodeAsBase64",
-  "arguments": {
-    "nodeId": "button-id",
-    "format": "svg"
-  }
-}
-```
-
-### Advanced Optimization Examples
-
-```javascript
-// Use field filtering to reduce data volume
-{
-  "name": "getDocumentStructure",
-  "arguments": {
-    "fields": ["id", "name", "type", "children"],
-    "maxDepth": 3,
-    "summaryMode": false
-  }
-}
-
-// Smart summary grouped by style
-{
-  "name": "getNodesSummary",
-  "arguments": {
-    "groupBy": "style",
-    "includeStats": true,
-    "maxSamples": 3
-  }
-}
-```
-
-## 🎯 Tool Selection Guide
-
-| Use Case | Recommended Tool | Token Efficiency | Description |
-|----------|------------------|------------------|-------------|
-| Understanding overall structure | `getNodesSummary` | ⭐⭐⭐⭐⭐ | Most efficient overview method |
-| Analyzing page hierarchy | `getDocumentStructure` (filtered) | ⭐⭐⭐⭐ | Structured hierarchical information |
-| Finding specific nodes | `findNodesByName` | ⭐⭐⭐ | Precise search |
-| Getting detailed information | `getMultipleNodeInfo` | ⭐⭐ | Batch retrieval |
-| Handling Symbol components | `getSymbolMasters` | ⭐⭐⭐ | Component-based design |
-| Visual confirmation | `renderNodeAsBase64` | ⭐⭐ | Intuitive effect viewing |
-
-## 🔧 Development Guide
-
-### Environment Requirements
-
-- Node.js >= 16.0.0
-- npm or yarn
-
-### Local Development
+Streamable HTTP:
 
 ```bash
-# Clone project
-git clone https://github.com/mater1996/sketch-mcp-server.git
-cd sketch-mcp-server
-
-# Install dependencies
-npm install
-
-# Build project
-npm run build
-
-# Run tests
-npm test
-
-# Start development server
-npm run start:mcp
+sketch-mcp-server --http 127.0.0.1:3000   # endpoint: http://127.0.0.1:3000/mcp
 ```
 
-### Available Scripts
+Only `localhost`, `127.0.0.1` and `::1` Host headers are accepted, which blocks DNS
+rebinding. Add `--allow-host NAME` to accept others. Each HTTP session has its own loaded
+document. `loadSketchByPath` can read any file the server process can, so don't expose
+the HTTP endpoint to untrusted networks.
+
+| Environment variable | Meaning |
+|---|---|
+| `SKETCH_MCP_MAX_RESPONSE_BYTES` | Largest JSON tool result (default 262144, `0` = no limit). Larger results return an error explaining how to narrow the request. |
+| `RUST_LOG` | Log filter for stderr, e.g. `sketch_mcp_server=debug`. |
+
+## Tools
+
+| Tool | Purpose |
+|---|---|
+| `loadSketchByPath` | Load a `.sketch` file, an unzipped Sketch folder, or a Sketch JSON file (`~` is expanded) |
+| `loadSketchByConfig` | Load `{"document": {"pages": [...]}}` from the call itself |
+| `listPages` | Pages with layer counts |
+| `getNodesSummary` | Counts and samples grouped by type, style, position or size |
+| `getDocumentStructure` | Hierarchy of every page, limited by depth and node budget; field filters, summary mode, grouping |
+| `getPageStructure` | Hierarchy below one page or node |
+| `listNodes` / `listNodesByPage` | Filter by type and name, paginated, with the true `total` |
+| `findNodesByName` | Case-insensitive substring search (or `exact`), with each match's layer path |
+| `getNodeInfo` / `getMultipleNodeInfo` | Full details: frame, opacity, fills (including gradients), borders, shadows, blur, text runs and fonts, corner radii, symbol data, children |
+| `getNodePosition` | Position relative to the parent and on the page |
+| `getSymbolMasters` / `getSymbolInstances` | Paginated; library symbols are included, and instances can be filtered by `symbolID` |
+| `getSymbolMasterBySymbolID` | A master, local or from a library |
+| `getSymbolInstanceStyles` | An instance's style, overrides and its master's style |
+| `renderNodeAsBase64` | PNG image (default) or SVG of any artboard, group, symbol, layer, or a whole page |
+
+[mcp-prompt.en.txt](./mcp-prompt.en.txt) is a usage guide you can give an AI assistant
+([Chinese version](./mcp-prompt.txt)).
+
+## Keeping responses small
+
+Start broad and narrow down, rather than dumping the whole document:
+
+1. **Overview:** `getNodesSummary` gives counts and a few samples per group.
+2. **Structure:** `getDocumentStructure` with `fields`, `maxDepth` or `summaryMode`.
+3. **Details:** `getMultipleNodeInfo` for the nodes you need.
+4. **Visual check:** `renderNodeAsBase64` on key artboards or components.
+
+```jsonc
+// 1. Load the file
+{ "name": "loadSketchByPath", "arguments": { "path": "/path/to/design.sketch" } }
+
+// 2. Summary grouped by type
+{ "name": "getNodesSummary", "arguments": { "groupBy": "type", "includeStats": true, "maxSamples": 5 } }
+
+// 3. Filtered hierarchy
+{ "name": "getDocumentStructure", "arguments": { "fields": ["id", "name", "type", "children"], "maxDepth": 3 } }
+
+// 4. Details for chosen nodes
+{ "name": "getMultipleNodeInfo", "arguments": { "nodeIds": ["<node id>", "<node id>"] } }
+
+// 5. Render a node as PNG
+{ "name": "renderNodeAsBase64", "arguments": { "nodeId": "<node id>" } }
+```
+
+| Use case | Tool |
+|---|---|
+| Overall structure | `getNodesSummary` |
+| Page hierarchy | `getDocumentStructure` with `fields` / `maxDepth` |
+| Finding specific nodes | `findNodesByName`, `listNodes` with `type` / `nameContains` |
+| Full node details | `getMultipleNodeInfo` |
+| Components | `getSymbolMasters`, `getSymbolInstanceStyles` |
+| Visual confirmation | `renderNodeAsBase64` |
+
+## Rendering
+
+PNGs are rendered with [resvg](https://github.com/linebender/resvg). The renderer handles:
+- layer frames, rotation, flips and opacity
+- Sketch bezier paths, per-corner radii and combined shapes
+- solid, linear and radial fills, plus image fills
+- inside, centre and outside borders, with dashes
+- drop shadows and gaussian blur, and clipping masks
+- embedded bitmaps
+- styled text runs, with wrapping for fixed-width text, including CJK
+- symbol instances, with text and nested-symbol overrides, instance `scale`, and resizing constraints
+
+Fonts come from the system plus any fonts embedded in the document. When a font is
+missing, a short list of likely fallbacks is searched instead of every installed font,
+which matters on machines with thousands of fonts. A render's metadata lists any
+approximations as `warnings`.
+
+The renderer does not yet handle text on paths, angular gradients (drawn as linear),
+background blur, inner shadows, or exact text metrics for wrapping.
+
+## Migrating from 1.x
+
+- **Install:** the server is a native binary instead of the `sketch-mcp-server` npm package. Replace `"command": "npx", "args": ["sketch-mcp-server"]` with the binary.
+- **Protocol:** uses the official Rust MCP SDK (`rmcp`). Notifications no longer get replies, messages split across reads parse correctly, and tool failures return `isError` results instead of JSON-RPC errors.
+- **Loading:** archives are read in memory, and only their JSON is decompressed. Nothing is extracted to `/tmp`. The TS server extracted every file, fonts included, and never deleted it. The TS server also hung forever while extracting on Node 26, the version tested.
+- **Page order:** pages follow `document.json`, and `meta.json` is read.
+- **`listNodes`:** the filters work. The TS server passed its arguments in the wrong order, so `type` was used as the limit. `nameContains` is now exposed.
+- **`total`:** paginated tools report the number of matches, not the page size.
+- **`getDocumentStructure`:** `maxNodesPerPage` limits the whole page, breadth-first. Truncated pages report real counts. `maxDepth: 0` is honoured, and `groupSimilar` works (it did nothing before). Nodes cut off by the depth limit report `childCount` instead of an empty `children`.
+- **`findNodesByName`:** does the substring search its description always claimed.
+- **Node info:** an explicit opacity or border thickness of 0 is kept (the TS server turned both into 1). Fill and border types are names (`"gradient"`, `"inside"`). Gradients are described. Rectangles use Sketch's per-corner radii instead of a stale `fixedRadius`. Text reports alignment, line height, letter spacing and per-run styles. Instances report their master.
+- **Output size:** results are compact JSON, and whole numbers are written as integers. Oversized results produce an error instead of megabytes of JSON.
+- **`renderNodeAsBase64`:** returns an MCP image block. PNG is the default and is capped at 1568 px on the long edge (`maxSize`); `scale` raises the pixel density.
+- **Removed:** the bespoke REST, upload and SSE endpoints and the test page of `npm start`. `--http` replaces them with the standard Streamable HTTP transport.
+
+## Performance
+
+Measured on a document with 74 MB of JSON (26k layers):
+
+| | Load | Peak memory |
+|---|---|---|
+| TypeScript 1.x on Bun | 255 ms | 405 MiB |
+| TypeScript 1.x on Node | 427 ms | 465 MiB |
+| **Rust** | **~190 ms** | **84 MiB after load** (222 MiB with a full 4 MB structure dump) |
+
+Layer trees are decoded into typed structs. Bulky fields (`style`, `attributedString`,
+`points`, overrides) stay as raw JSON until a tool needs them. A text-heavy 750×1624
+artboard renders to PNG in about 60 ms.
+
+## Development
 
 ```bash
-npm run build          # Build TypeScript to JavaScript
-npm run test           # Run test suite
-npm run test:coverage  # Run tests and generate coverage report
-npm run start          # Start HTTP server
-npm run start:mcp      # Start MCP stdio server
-npm run release        # Release new version
-npm run release:dry    # Simulate release process
+cargo test                      # unit, fixture (tests/fixtures/test.sketch) and stdio end-to-end tests
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+cargo run -- --http 127.0.0.1:3000
 ```
 
-## 📚 API Reference
+The crate lives in `crates/sketch-mcp-server`.
 
-For detailed API documentation, please refer to [Tool Usage Guide](./mcp-prompt.en.txt).
+### Releasing
 
-### Development Standards
+1. Set `version` in `crates/sketch-mcp-server/Cargo.toml` and add the entry to `CHANGELOG.md`.
+2. Commit, then tag and push: `git tag v2.0.0 && git push origin v2.0.0`.
 
-- Write code in TypeScript
-- Follow existing code style
-- Add tests for new features
-- Update relevant documentation
+The [release workflow](.github/workflows/release.yml) checks that the tag matches the
+crate version, runs clippy and the tests, builds the five binaries, and publishes the
+GitHub release.
 
-## 📄 License
+## License
 
-MIT License
+MIT. See [LICENSE](./LICENSE).
 
-## 🤝 Contributing
+## Support
 
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-## 📞 Support
-
-If you encounter any issues or have questions, please:
-
-1. Check the [documentation](./mcp-prompt.en.txt)
-2. Search existing [issues](https://github.com/mater1996/sketch-mcp-server/issues)
-3. Create a new issue if needed
+Report problems or questions in the [issue tracker](https://github.com/SpiZeak/sketch-mcp-server/issues).
