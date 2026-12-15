@@ -11,10 +11,10 @@ use std::fmt::Write;
 use serde_json::{Map, Value, json};
 
 use super::{QueryResult, id_value, tokens};
-use crate::render::fonts::{family_candidates, weight_from_name};
+use crate::render::fonts::{document_fonts, family_candidates, resolve_font};
 use crate::sketch::document::{Document, NodeIdx, is_shape};
 use crate::sketch::raw::{FlexItem, GroupLayout, parse_point};
-use crate::sketch::style::{self, Color, Fill, Gradient, Style, TextInfo};
+use crate::sketch::style::{self, Color, Fill, Gradient, Style, TextInfo, TextRun};
 use crate::sketch::tokens::StyleKind;
 
 /// A CSS identifier from a layer or token name: `Brand/Primary` → `brand-primary`.
@@ -472,25 +472,32 @@ fn shadows(doc: &Document, style: &Style, text: bool, r: &mut Rule) {
     }
 }
 
-/// `font-family`, `font-weight` and `font-style` for a PostScript font name.
-fn font_decls(ps_name: &str, r: &mut Rule) {
-    let base = ps_name.split('-').next().unwrap_or(ps_name);
-    let candidates = family_candidates(base);
-    let family = candidates.get(1).unwrap_or(&candidates[0]);
+/// `font-family`, `font-weight` and `font-style` for a run. The family is the installed or
+/// embedded font's own family when one matches the PostScript name (a variable font's
+/// `OpenSansRoman-Bold` is "Open Sans"), else a family guessed from the name.
+fn font_decls(doc: &Document, run: &TextRun, r: &mut Rule) {
+    let ps_name = run.font_name.as_str();
+    let face = resolve_font(Some(&document_fonts(doc)), ps_name);
+    let family = if face.exact {
+        face.family
+    } else {
+        let base = ps_name.split('-').next().unwrap_or(ps_name);
+        let mut candidates = family_candidates(base);
+        candidates.swap_remove(if candidates.len() > 1 { 1 } else { 0 })
+    };
     r.set("font-family", format!("\"{family}\""));
-    let weight = weight_from_name(ps_name);
+    let weight = run.weight.unwrap_or(face.weight);
     if weight != 400 {
         r.set("font-weight", weight.to_string());
     }
-    let lower = ps_name.to_lowercase();
-    if lower.contains("italic") || lower.contains("oblique") {
+    if face.italic {
         r.set("font-style", "italic");
     }
 }
 
 fn text_info_decls(doc: &Document, info: &TextInfo, r: &mut Rule) {
     if let Some(run) = info.primary() {
-        font_decls(&run.font_name, r);
+        font_decls(doc, run, r);
         r.set("font-size", px(run.font_size));
         r.set("color", color_css(doc, &run.color, 1.0));
         if let Some(k) = run.kerning {

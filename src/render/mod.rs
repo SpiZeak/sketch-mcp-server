@@ -335,8 +335,8 @@ struct Ctx<'a> {
     fonts: Option<Arc<FontSet>>,
     /// Fonts for measuring text when `fonts` is not loaded (SVG output), loaded on demand.
     measure_fonts: Option<Arc<FontSet>>,
-    /// Measured widths by (font, size bits, text), without letter spacing.
-    text_widths: HashMap<(String, u64, String), f64>,
+    /// Measured widths by (font, axis weight, size bits, text), without letter spacing.
+    text_widths: HashMap<(String, Option<u16>, u64, String), f64>,
     font_cache: HashMap<String, FontFace>,
     warnings: BTreeSet<String>,
     symbol_depth: usize,

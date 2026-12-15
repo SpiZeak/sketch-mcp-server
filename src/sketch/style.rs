@@ -457,6 +457,21 @@ impl Style {
 pub struct FontAttributes {
     pub name: Option<String>,
     pub size: Option<f64>,
+    /// Variable font axis values, keyed by the axis tag's four bytes read as a big-endian
+    /// integer in decimal (`wght` is `2003265652`). Values are kept raw so one malformed
+    /// entry cannot drop the whole font.
+    pub variation: std::collections::HashMap<String, Value>,
+}
+
+/// The `wght` axis tag as Sketch keys it in [`FontAttributes::variation`].
+const WGHT_AXIS: &str = "2003265652";
+
+impl FontAttributes {
+    /// The weight set on the variable font's `wght` axis, if any.
+    pub fn variation_weight(&self) -> Option<u16> {
+        let w = self.variation.get(WGHT_AXIS)?.as_f64()?;
+        (w.is_finite() && w > 0.0).then(|| w.round().min(1000.0) as u16)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -511,8 +526,19 @@ pub struct TextRun {
     pub end: usize,
     pub font_name: String,
     pub font_size: f64,
+    /// Weight set on a variable font's `wght` axis. It wins over the weight the font name
+    /// implies: Sketch stores Medium in a variable font as the family name plus this axis.
+    pub weight: Option<u16>,
     pub color: Color,
     pub kerning: Option<f64>,
+}
+
+impl TextRun {
+    /// The run's weight: the variable font axis value, else the one its name implies.
+    pub fn font_weight(&self) -> u16 {
+        self.weight
+            .unwrap_or_else(|| crate::render::fonts::weight_from_name(&self.font_name))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -575,6 +601,7 @@ impl TextInfo {
                     .and_then(|f| f.attributes.name.clone())
                     .unwrap_or_else(|| DEFAULT_FONT.into()),
                 font_size: font.and_then(|f| f.attributes.size).unwrap_or(DEFAULT_FONT_SIZE),
+                weight: font.and_then(|f| f.attributes.variation_weight()),
                 color: attrs.color.or(fallback.color).unwrap_or_default(),
                 kerning: attrs.kerning.or(fallback.kerning).filter(|k| *k != 0.0),
             });
@@ -616,6 +643,7 @@ impl TextInfo {
             "content": self.content,
             "fontSize": primary.map_or(DEFAULT_FONT_SIZE, |r| r.font_size),
             "fontFamily": primary.map_or(DEFAULT_FONT, |r| r.font_name.as_str()),
+            "fontWeight": primary.map_or(400, TextRun::font_weight),
             "color": primary.map_or_else(|| "#000000".to_string(), |r| r.color.hex()),
             "alignment": self.alignment_name(),
         });
@@ -637,7 +665,10 @@ impl TextInfo {
             out["strikethrough"] = json!(true);
         }
         let distinct = self.runs.windows(2).any(|w| {
-            w[0].font_name != w[1].font_name || w[0].font_size != w[1].font_size || w[0].color.hex() != w[1].color.hex()
+            w[0].font_name != w[1].font_name
+                || w[0].font_size != w[1].font_size
+                || w[0].weight != w[1].weight
+                || w[0].color.hex() != w[1].color.hex()
         });
         if distinct {
             out["runs"] = self
@@ -647,6 +678,7 @@ impl TextInfo {
                     json!({
                         "text": &self.content[r.start..r.end],
                         "fontFamily": r.font_name,
+                        "fontWeight": r.font_weight(),
                         "fontSize": r.font_size,
                         "color": r.color.hex(),
                     })
@@ -841,6 +873,32 @@ mod tests {
         let info = TextInfo::parse(&raw(r#"{"string":"Hi"}"#), &style);
         assert_eq!(info.to_json()["fontFamily"], "Inter");
         assert_eq!(info.to_json()["fontSize"], 16.0);
+        assert_eq!(info.to_json()["fontWeight"], 400);
+    }
+
+    #[test]
+    fn variable_font_weight_comes_from_the_wght_axis() {
+        // Sketch 2025 stores Medium in a variable font as the family plus a `wght` value.
+        let style: Style = parse_raw(&raw(
+            r#"{"textStyle":{"encodedAttributes":{"MSAttributedStringFontAttribute":{"attributes":{"name":"Open Sans","size":14,"variation":{"2003265652":500}}}}}}"#,
+        ));
+        let info = TextInfo::parse(&None, &style);
+        assert_eq!(info.runs[0].weight, Some(500));
+        assert_eq!(info.to_json()["fontWeight"], 500);
+
+        // Named weights still come from the PostScript name.
+        let style: Style = parse_raw(&raw(
+            r#"{"textStyle":{"encodedAttributes":{"MSAttributedStringFontAttribute":{"attributes":{"name":"OpenSansRoman-SemiBold","size":24}}}}}"#,
+        ));
+        assert_eq!(TextInfo::parse(&None, &style).to_json()["fontWeight"], 600);
+
+        // A malformed axis value is ignored, not fatal.
+        let style: Style = parse_raw(&raw(
+            r#"{"textStyle":{"encodedAttributes":{"MSAttributedStringFontAttribute":{"attributes":{"name":"Inter","size":14,"variation":{"2003265652":"x"}}}}}}"#,
+        ));
+        let info = TextInfo::parse(&None, &style);
+        assert_eq!(info.runs[0].font_name, "Inter");
+        assert_eq!(info.runs[0].weight, None);
     }
 
     #[test]

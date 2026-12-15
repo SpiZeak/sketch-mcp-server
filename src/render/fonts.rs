@@ -63,6 +63,9 @@ pub(crate) struct FontSet {
     shaping: Mutex<HashMap<fontdb::ID, Option<harfrust::Font>>>,
     /// The face that best matches (family, weight, italic): a fontdb query scans every face.
     matches: Mutex<HashMap<(String, u16, bool), Option<fontdb::ID>>>,
+    /// PostScript name of a variable font's named instance → (index in `db.faces()`, the
+    /// instance's weight). fontdb only knows a variable face by its default instance's name.
+    instances: Mutex<HashMap<String, Option<(usize, u16)>>>,
 }
 
 impl std::fmt::Debug for FontSet {
@@ -125,7 +128,44 @@ impl FontSet {
             memo: Mutex::new(HashMap::new()),
             shaping: Mutex::new(HashMap::new()),
             matches: Mutex::new(HashMap::new()),
+            instances: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The face and weight of the variable font named instance called `ps_name`
+    /// (`OpenSansRoman-Bold` → Open Sans at 700). Only faces whose family name starts the
+    /// PostScript name are opened, so a miss does not read every installed font.
+    fn named_instance(&self, ps_name: &str) -> Option<(usize, u16)> {
+        if let Some(hit) = self
+            .instances
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(ps_name)
+        {
+            return *hit;
+        }
+        let base = squash(ps_name.split('-').next().unwrap_or(ps_name));
+        let found = self
+            .db
+            .faces()
+            .enumerate()
+            .filter(|(_, f)| {
+                f.families.iter().any(|(name, _)| {
+                    let name = squash(name);
+                    !name.is_empty() && base.starts_with(&name)
+                })
+            })
+            .find_map(|(i, f)| {
+                self.db
+                    .with_face_data(f.id, |data, index| instance_weight(data, index, ps_name))
+                    .flatten()
+                    .map(|w| (i, w))
+            });
+        self.instances
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(ps_name.to_string(), found);
+        found
     }
 
     /// The face `id` ready for shaping, parsed once per font set.
@@ -199,6 +239,36 @@ pub(crate) fn document_fonts(doc: &Document) -> Arc<FontSet> {
             Arc::new(FontSet::new(db))
         })
         .clone()
+}
+
+/// Lower-case letters and digits only, to compare family and PostScript names.
+fn squash(s: &str) -> String {
+    s.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// The weight of the named instance whose PostScript name is `ps_name`, read from the
+/// font's `fvar` table: its `wght` coordinate, else the weight its name implies.
+fn instance_weight(data: &[u8], index: u32, ps_name: &str) -> Option<u16> {
+    use skrifa::{MetadataProvider, Tag};
+
+    let font = skrifa::FontRef::from_index(data, index).ok()?;
+    let wght = font.axes().iter().position(|a| a.tag() == Tag::new(b"wght"));
+    font.named_instances().iter().find_map(|instance| {
+        let name = font
+            .localized_strings(instance.postscript_name_id()?)
+            .english_or_first()?;
+        if !name.chars().eq(ps_name.chars()) {
+            return None;
+        }
+        let weight = wght
+            .and_then(|i| instance.user_coords().nth(i))
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .map_or_else(|| weight_from_name(ps_name), |w| w.round().min(1000.0) as u16);
+        Some(weight)
+    })
 }
 
 fn has_char(db: &fontdb::Database, id: fontdb::ID, c: char) -> bool {
@@ -349,6 +419,17 @@ pub(crate) fn resolve_font(fonts: Option<&FontSet>, ps_name: &str) -> FontFace {
                 family: family.clone(),
                 weight: face.weight.0,
                 italic: face.style != fontdb::Style::Normal,
+                exact: true,
+            };
+        }
+        if let Some((i, weight)) = set.named_instance(ps_name)
+            && let Some(face) = set.db.faces().nth(i)
+            && let Some((family, _)) = face.families.first()
+        {
+            return FontFace {
+                family: family.clone(),
+                weight,
+                italic: italic || face.style != fontdb::Style::Normal,
                 exact: true,
             };
         }

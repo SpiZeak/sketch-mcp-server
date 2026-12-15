@@ -35,7 +35,10 @@ impl Ctx<'_> {
             let _ = write!(body, r#"<tspan x="{}" y="{}">"#, n(x), n(baseline));
             for (text, r) in line {
                 let run = &info.runs[*r];
-                let face = self.font(&run.font_name);
+                let mut face = self.font(&run.font_name);
+                if let Some(w) = run.weight {
+                    face.weight = w;
+                }
                 let text = transform(&info, text);
                 let mut families = vec![face.family.clone()];
                 // A missing CJK font would otherwise fall back to a Latin face first.
@@ -133,14 +136,17 @@ impl Ctx<'_> {
         let run = &info.runs[r];
         let text = transform(info, text);
         let spacing = run.kerning.unwrap_or(0.0) * text.chars().count() as f64;
-        let key = (run.font_name.clone(), run.font_size.to_bits(), text);
+        let key = (run.font_name.clone(), run.weight, run.font_size.to_bits(), text);
         if let Some(w) = self.text_widths.get(&key) {
             return w + spacing;
         }
         let set = self.metric_fonts();
-        let face = fonts::resolve_font(Some(&set), &run.font_name);
-        let w = fonts::advance_width(&set, &face, &key.2, run.font_size)
-            .unwrap_or_else(|| estimate_width(&key.2, run.font_size));
+        let mut face = fonts::resolve_font(Some(&set), &run.font_name);
+        if let Some(w) = run.weight {
+            face.weight = w;
+        }
+        let w = fonts::advance_width(&set, &face, &key.3, run.font_size)
+            .unwrap_or_else(|| estimate_width(&key.3, run.font_size));
         self.text_widths.insert(key, w);
         w + spacing
     }
@@ -188,6 +194,7 @@ pub(super) fn default_run(end: usize) -> TextRun {
         end,
         font_name: style::DEFAULT_FONT.into(),
         font_size: style::DEFAULT_FONT_SIZE,
+        weight: None,
         color: Color::default(),
         kerning: None,
     }
