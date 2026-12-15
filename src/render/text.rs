@@ -1,0 +1,233 @@
+//! Text layers: runs, line breaking and wrapping.
+
+use std::fmt::Write;
+
+use serde_json::Value;
+
+use super::geometry::n;
+use super::symbols::Overrides;
+use super::{Ctx, esc, fonts};
+use crate::sketch::document::NodeIdx;
+use crate::sketch::raw::Frame;
+use crate::sketch::style::{self, Color, Style, TextInfo, TextRun};
+
+impl Ctx<'_> {
+    pub(super) fn emit_text(&mut self, idx: NodeIdx, f: Frame, style: &Style, ov: &Overrides, out: &mut String) {
+        let node = self.doc.node(idx);
+        let mut info = TextInfo::parse(&node.layer.attributed_string, style);
+        if let Some(Value::String(s)) = node.id_str().and_then(|id| ov.get(id, "stringValue")) {
+            let mut run = info.primary().cloned().unwrap_or_else(|| default_run(0));
+            run.start = 0;
+            run.end = s.len();
+            info.content = s.clone();
+            info.runs = vec![run];
+        }
+        if info.runs.is_empty() && !info.content.is_empty() {
+            info.runs.push(default_run(info.content.len()));
+        }
+        let wraps = matches!(node.layer.text_behaviour, Some(1) | Some(2));
+        let lines = layout_lines(&info, wraps, f.width);
+        let (anchor, x) = match info.alignment {
+            1 => ("end", f.width),
+            2 => ("middle", f.width / 2.0),
+            _ => ("start", 0.0),
+        };
+        let mut body = String::new();
+        let mut y = 0.0;
+        for line in &lines {
+            let size = line.iter().map(|(_, r)| info.runs[*r].font_size).fold(0.0, f64::max);
+            let size = if size > 0.0 { size } else { style::DEFAULT_FONT_SIZE };
+            let lh = info.line_height.unwrap_or(size * 1.2);
+            let baseline = y + lh / 2.0 + size * 0.35;
+            y += lh;
+            if line.iter().all(|(t, _)| t.trim().is_empty()) {
+                continue;
+            }
+            let _ = write!(body, r#"<tspan x="{}" y="{}">"#, n(x), n(baseline));
+            for (text, r) in line {
+                let run = &info.runs[*r];
+                let face = self.font(&run.font_name);
+                let text = match info.text_transform {
+                    1 => text.to_uppercase(),
+                    2 => text.to_lowercase(),
+                    _ => text.clone(),
+                };
+                let mut families = vec![face.family.clone()];
+                // A missing CJK font would otherwise fall back to a Latin face first.
+                if !face.exact
+                    && fonts::has_cjk(&text)
+                    && let Some(cjk) = self.fonts.as_ref().and_then(|f| f.cjk_family.clone())
+                {
+                    families.push(cjk);
+                }
+                let family_list: String = families
+                    .iter()
+                    .map(|f| format!("'{}', ", esc(&f.replace(['\'', '"'], ""))))
+                    .collect();
+                let _ = write!(
+                    body,
+                    r#"<tspan font-family="{family_list}sans-serif" font-size="{}" fill="{}""#,
+                    n(run.font_size),
+                    run.color.hex_rgb()
+                );
+                if face.weight != 400 {
+                    let _ = write!(body, r#" font-weight="{}""#, face.weight);
+                }
+                if face.italic {
+                    body.push_str(r#" font-style="italic""#);
+                }
+                if run.color.alpha < 1.0 {
+                    let _ = write!(body, r#" fill-opacity="{}""#, n(run.color.alpha));
+                }
+                if let Some(k) = run.kerning {
+                    let _ = write!(body, r#" letter-spacing="{}""#, n(k));
+                }
+                let _ = write!(body, ">{}</tspan>", esc(&text));
+            }
+            body.push_str("</tspan>");
+        }
+        if body.is_empty() {
+            return;
+        }
+        let mut deco = String::new();
+        if info.underline {
+            deco.push_str("underline ");
+        }
+        if info.strikethrough {
+            deco.push_str("line-through");
+        }
+        let deco = if deco.is_empty() {
+            String::new()
+        } else {
+            format!(r#" text-decoration="{}""#, deco.trim())
+        };
+        let _ = write!(
+            out,
+            r#"<text xml:space="preserve" text-anchor="{anchor}"{deco}>{body}</text>"#
+        );
+    }
+}
+
+pub(super) fn default_run(end: usize) -> TextRun {
+    TextRun {
+        start: 0,
+        end,
+        font_name: style::DEFAULT_FONT.into(),
+        font_size: style::DEFAULT_FONT_SIZE,
+        color: Color::default(),
+        kerning: None,
+    }
+}
+
+/// Rough advance width used only to wrap fixed-width text; real metrics need shaping.
+pub(super) fn estimate_width(text: &str, size: f64) -> f64 {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii() {
+                0.55
+            } else if c.len_utf8() >= 3 {
+                1.0
+            } else {
+                0.6
+            }
+        })
+        .sum::<f64>()
+        * size
+}
+
+/// Splits text at line-break opportunities: after spaces, and around CJK characters,
+/// which may break anywhere.
+pub(super) fn break_tokens(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let end = i + c.len_utf8();
+        let next_is_cjk = chars
+            .peek()
+            .is_some_and(|(_, n)| fonts::has_cjk(n.encode_utf8(&mut [0; 4])));
+        let is_cjk = fonts::has_cjk(c.encode_utf8(&mut [0; 4]));
+        let next_is_space = chars.peek().is_some_and(|(_, n)| *n == ' ');
+        if (c == ' ' && !next_is_space) || is_cjk || next_is_cjk {
+            tokens.push(&text[start..end]);
+            start = end;
+        }
+    }
+    if start < text.len() {
+        tokens.push(&text[start..]);
+    }
+    tokens
+}
+
+/// Splits text into lines of `(segment, run index)`, breaking at newlines and, for
+/// fixed-width text with a single style per line, wrapping greedily.
+pub(super) fn layout_lines(info: &TextInfo, wrap: bool, width: f64) -> Vec<Vec<(String, usize)>> {
+    let mut lines: Vec<Vec<(String, usize)>> = vec![Vec::new()];
+    for (i, run) in info.runs.iter().enumerate() {
+        let text = info.content.get(run.start..run.end).unwrap_or("");
+        let mut first = true;
+        for piece in text.split(['\n', '\u{2028}', '\u{2029}']) {
+            if !first {
+                lines.push(Vec::new());
+            }
+            first = false;
+            let piece = piece.trim_end_matches('\r');
+            if !piece.is_empty() {
+                lines.last_mut().expect("non-empty").push((piece.to_string(), i));
+            }
+        }
+    }
+    if !wrap || width <= 0.0 {
+        return lines;
+    }
+    let mut out = Vec::new();
+    for line in lines {
+        if line.len() != 1 {
+            out.push(line);
+            continue;
+        }
+        let (text, r) = &line[0];
+        let size = info.runs[*r].font_size;
+        let mut current = String::new();
+        for token in break_tokens(text) {
+            let candidate = format!("{current}{token}");
+            if !current.is_empty() && estimate_width(candidate.trim_end(), size) > width {
+                out.push(vec![(current.trim_end().to_string(), *r)]);
+                current = token.trim_start().to_string();
+            } else {
+                current = candidate;
+            }
+        }
+        out.push(vec![(current, *r)]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapping() {
+        let info = TextInfo::parse(&None, &Style::default());
+        let mut info = info;
+        info.content = "aaaa bbbb cccc".into();
+        info.runs = vec![TextRun {
+            font_size: 10.0,
+            ..default_run(14)
+        }];
+        let lines = layout_lines(&info, true, 30.0);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(layout_lines(&info, false, 30.0).len(), 1);
+        assert_eq!(break_tokens("ab cd"), vec!["ab ", "cd"]);
+        assert_eq!(break_tokens("车主ab"), vec!["车", "主", "ab"]);
+        info.content = "已成功提交注册车主信息审核中".into();
+        info.runs = vec![TextRun {
+            font_size: 10.0,
+            ..default_run(info.content.len())
+        }];
+        let lines = layout_lines(&info, true, 100.0);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0][0].0.chars().count(), 10);
+    }
+}
