@@ -1,6 +1,6 @@
 [package]
 name = "sketch-mcp-server"
-version = "2.1.1"
+version = "2.1.2"
 edition = "2024"
 rust-version = "1.89"
 description = "MCP server that loads Sketch design files and exposes their structure, styles and rendered images to AI tools"

@@ -79,7 +79,7 @@ This config downloads the release binary for your platform on first start, cache
       "command": "sh",
       "args": [
         "-c",
-        "v=v2.1.1; b=${XDG_CACHE_HOME:-$HOME/.cache}/sketch-mcp-server/$v/sketch-mcp-server; [ -x $b ] || { t=$(uname -m | sed s/arm64/aarch64/)-$(uname -s | sed -e s/Darwin/apple-darwin/ -e s/Linux/unknown-linux-musl/); mkdir -p ${b%/*} && curl -fsSL -o $b.part https://github.com/SpiZeak/sketch-mcp-server/releases/download/$v/sketch-mcp-server-$t && chmod +x $b.part && mv $b.part $b; } && exec $b"
+        "v=v2.1.2; b=${XDG_CACHE_HOME:-$HOME/.cache}/sketch-mcp-server/$v/sketch-mcp-server; [ -x $b ] || { t=$(uname -m | sed s/arm64/aarch64/)-$(uname -s | sed -e s/Darwin/apple-darwin/ -e s/Linux/unknown-linux-musl/); mkdir -p ${b%/*} && curl -fsSL -o $b.part https://github.com/SpiZeak/sketch-mcp-server/releases/download/$v/sketch-mcp-server-$t && chmod +x $b.part && mv $b.part $b; } && exec $b"
       ]
     }
   }
@@ -262,7 +262,7 @@ cargo run -- --http 127.0.0.1:3000
 ### Releasing
 
 1. Set `version` in `Cargo.toml` and add the entry to `CHANGELOG.md`.
-2. Commit, then tag and push: `git tag v2.1.1 && git push origin v2.1.1`.
+2. Commit, then tag and push: `git tag v2.1.2 && git push origin v2.1.2`.
 
 The [release workflow](.github/workflows/release.yml) checks that the tag matches the
 crate version, runs clippy and the tests, builds the five binaries, and publishes the
