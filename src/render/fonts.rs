@@ -571,7 +571,7 @@ mod tests {
         assert_eq!(weight_from_name("PingFangSC-Semibold"), 600);
         assert_eq!(weight_from_name("Inter-ExtraLight"), 200);
         assert_eq!(weight_from_name("Helvetica"), 400);
-        assert!(has_cjk("声纹 abc"));
+        assert!(has_cjk("\u{4E00} abc"));
         assert!(!has_cjk("plain"));
     }
 }

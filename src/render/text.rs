@@ -330,8 +330,9 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert_eq!(layout_lines(&info, None, &mut estimate).len(), 1);
         assert_eq!(break_tokens("ab cd"), vec!["ab ", "cd"]);
-        assert_eq!(break_tokens("车主ab"), vec!["车", "主", "ab"]);
-        info.content = "已成功提交注册车主信息审核中".into();
+        // CJK text is written as code points: CI keeps CJK characters out of the repository.
+        assert_eq!(break_tokens("\u{4E00}\u{4E8C}ab"), vec!["\u{4E00}", "\u{4E8C}", "ab"]);
+        info.content = "\u{4E00}".repeat(14);
         info.runs = vec![TextRun {
             font_size: 10.0,
             ..default_run(info.content.len())

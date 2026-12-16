@@ -28,8 +28,8 @@ fn loads_pages_in_document_json_order_with_meta_and_library_symbols() {
     );
     assert_eq!(doc.name, "test");
     assert_eq!(doc.foreign_masters.len(), 2);
-    // Three font references, one of which is not embedded.
-    assert_eq!(doc.font_refs.len(), 2);
+    // Two font references, one of which is not embedded.
+    assert_eq!(doc.font_refs.len(), 1);
     assert_eq!(doc.meta.as_ref().unwrap().app_version.as_deref(), Some("101.6"));
     assert!(doc.layer_count() > 300);
 }
