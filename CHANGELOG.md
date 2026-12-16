@@ -1,5 +1,13 @@
 # Changelog
 
+# 2.1.5 (2026-12-16)
+
+
+### Build
+
+* The test fixture is in English and no longer embeds a Chinese font or Sketch's preview image, which shrinks it from 75 MB to 3.5 MB. Tests write CJK text as code points, and CI fails if CJK characters are added to the repository. The server itself is unchanged.
+
+
 # 2.1.4 (2026-12-16)
 
 
