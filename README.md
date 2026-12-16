@@ -24,31 +24,10 @@ work against.
 
 ### Prebuilt binary
 
-Each [release](https://github.com/SpiZeak/sketch-mcp-server/releases) has a single
-self-contained binary per platform, with a `.sha256` file next to it:
-
-| Platform | Asset |
-|---|---|
-| macOS, Apple silicon | `sketch-mcp-server-aarch64-apple-darwin` |
-| macOS, Intel | `sketch-mcp-server-x86_64-apple-darwin` |
-| Linux x86_64 (static) | `sketch-mcp-server-x86_64-unknown-linux-musl` |
-| Linux arm64 (static) | `sketch-mcp-server-aarch64-unknown-linux-musl` |
-| Windows x86_64 | `sketch-mcp-server-x86_64-pc-windows-msvc.exe` |
-
-```bash
-mkdir -p ~/.local/bin
-curl -fL -o ~/.local/bin/sketch-mcp-server \
-  https://github.com/SpiZeak/sketch-mcp-server/releases/latest/download/sketch-mcp-server-aarch64-apple-darwin
-chmod +x ~/.local/bin/sketch-mcp-server
-```
-
-Replace the asset name with your platform's from the table. `~/.local/bin` is on `PATH` on
-many Linux distributions but not on macOS by default: add it (for example
-`export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc`) or give MCP clients the full path.
-
-The macOS binaries are not notarized. Downloading with `curl` avoids Gatekeeper's
-quarantine; if you download through a browser, run
-`xattr -d com.apple.quarantine sketch-mcp-server` once.
+Download the file for your computer from the
+[latest release](https://github.com/SpiZeak/sketch-mcp-server/releases/latest). Its notes
+say which file is for which platform and how to set it up. Each file is a single
+self-contained binary with a `.sha256` checksum next to it.
 
 ### From source
 
@@ -317,8 +296,8 @@ cargo run -- --http 127.0.0.1:3000
 The [release workflow](.github/workflows/release.yml) checks that the tag matches the
 crate version, runs clippy and the tests, builds the five binaries, and publishes the
 GitHub release. Its notes start with a table of which file is for which computer, with
-setup steps, above GitHub's generated list of changes. When you add or remove a target,
-update that table in the workflow as well as the one under [Install](#prebuilt-binary).
+setup steps, above GitHub's generated list of changes; the README's [Install](#prebuilt-binary)
+section links to them. When you add or remove a target, update that table in the workflow.
 
 ## License
 
