@@ -2,7 +2,8 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{id_value, layout, tokens};
+use super::content::ShownNode;
+use super::{id_value, layout, not_found, tokens};
 use crate::sketch::document::{Document, NodeIdx, is_container, is_shape};
 use crate::sketch::raw::ImageRef;
 use crate::sketch::style::{self, Color, Style, TextInfo};
@@ -184,7 +185,15 @@ fn prototype_fields(doc: &Document, idx: NodeIdx, v: &mut Value) {
     let mut p = Map::new();
     let flow: Value = style::parse_raw(&layer.flow);
     if let Some(dest) = flow["destinationArtboardID"].as_str() {
-        let mut link = json!({"animationType": flow["animationType"]});
+        let animation = match flow["animationType"].as_i64() {
+            Some(0) => json!("none"),
+            Some(1) => json!("slideFromLeft"),
+            Some(2) => json!("slideFromRight"),
+            Some(3) => json!("slideFromBottom"),
+            Some(4) => json!("slideFromTop"),
+            _ => flow["animationType"].clone(),
+        };
+        let mut link = json!({"animationType": animation});
         if dest == "back" {
             link["back"] = json!(true);
         } else if !dest.is_empty() {
@@ -197,6 +206,11 @@ fn prototype_fields(doc: &Document, idx: NodeIdx, v: &mut Value) {
             link["maintainScrollPosition"] = json!(true);
         }
         p.insert("link".into(), link);
+    }
+    for key in ["overlaySettings", "presentationStyle", "overlayBackgroundInteraction"] {
+        if !flow[key].is_null() {
+            p.insert(key.into(), flow[key].clone());
+        }
     }
     if layer.is_flow_home {
         p.insert("flowStart".into(), json!(true));
@@ -213,6 +227,20 @@ fn prototype_fields(doc: &Document, idx: NodeIdx, v: &mut Value) {
     }
     if let Some(scrolling) = layer.prototype_scrolling.filter(|s| *s != 0) {
         p.insert("scrolling".into(), json!(scrolling));
+    }
+    if let Some(area) = layer.prototype_scrolling_area.filter(|s| *s != 0) {
+        p.insert("scrollingArea".into(), json!(area));
+    }
+    if let Some(presentation) = layer.presentation_style.filter(|s| *s != 0) {
+        p.entry("presentationStyle".to_string()).or_insert(json!(presentation));
+    }
+    if let Some(interaction) = layer.overlay_background_interaction.filter(|s| *s != 0) {
+        p.entry("overlayBackgroundInteraction".to_string())
+            .or_insert(json!(interaction));
+    }
+    let overlay: Value = style::parse_raw(&layer.overlay_settings);
+    if overlay.as_object().is_some_and(|o| o.keys().any(|k| k != "_class")) {
+        p.entry("overlaySettings".to_string()).or_insert(overlay);
     }
     if !p.is_empty() {
         v["prototype"] = Value::Object(p);
@@ -232,10 +260,37 @@ pub fn background_color(doc: &Document, idx: NodeIdx) -> Option<Color> {
 }
 
 pub fn node_info(doc: &Document, idx: NodeIdx) -> Value {
+    node_info_with(doc, idx, None)
+}
+
+/// Details of a layer as a symbol instance shows it: its overrides, effective style and
+/// size, and whether the instance's overrides show it.
+pub fn node_info_shown(doc: &Document, shown: &ShownNode) -> Value {
+    node_info_with(doc, shown.idx, Some(shown))
+}
+
+/// Resolves either a plain node id or `<instanceId>/<layerId>` (a layer as an instance
+/// shows it).
+pub fn node_info_by_id(doc: &Document, id: &str) -> Result<Value, String> {
+    if let Some(idx) = doc.find(id) {
+        return Ok(node_info(doc, idx));
+    }
+    if id.contains('/') {
+        let shown = super::content::shown_node_by_path(doc, id)?;
+        return Ok(node_info_shown(doc, &shown));
+    }
+    Err(not_found(id))
+}
+
+fn node_info_with(doc: &Document, idx: NodeIdx, shown: Option<&ShownNode>) -> Value {
     let node = doc.node(idx);
     let class = node.class();
-    let f = node.frame();
-    let style = node_style(doc, idx);
+    let f = shown.map_or_else(|| node.frame(), ShownNode::display_frame);
+    let style = match shown {
+        Some(s) => s.ov.style_for(doc, idx),
+        None => node_style(doc, idx),
+    };
+    let visible = shown.map_or(node.layer.is_visible, |s| s.is_visible(doc));
     let mut v = json!({
         "id": id_value(doc, idx),
         "name": node.name(),
@@ -244,7 +299,7 @@ pub fn node_info(doc: &Document, idx: NodeIdx) -> Value {
         "position": {"x": f.x, "y": f.y},
         "size": {"width": f.width, "height": f.height},
         "rotation": node.layer.rotation,
-        "isVisible": node.layer.is_visible,
+        "isVisible": visible,
         "isLocked": node.layer.is_locked,
         "opacity": style.opacity(),
         "style": style.to_json(),
@@ -257,7 +312,10 @@ pub fn node_info(doc: &Document, idx: NodeIdx) -> Value {
     }
     match class {
         "text" => {
-            let mut text = TextInfo::parse(&node.layer.attributed_string, &style).to_json();
+            let mut text = match shown {
+                Some(s) => s.ov.text_info(doc, idx, &style).to_json(),
+                None => TextInfo::parse(&node.layer.attributed_string, &style).to_json(),
+            };
             super::css::resolve_font_families(doc, &mut text);
             v["text"] = text;
         }
@@ -296,9 +354,9 @@ pub fn multiple_node_info(doc: &Document, ids: &[String]) -> Value {
     let mut nodes = Vec::new();
     let mut missing = Vec::new();
     for id in ids {
-        match doc.find(id) {
-            Some(idx) => nodes.push(node_info(doc, idx)),
-            None => missing.push(id.clone()),
+        match node_info_by_id(doc, id) {
+            Ok(v) => nodes.push(v),
+            Err(_) => missing.push(id.clone()),
         }
     }
     let mut v = json!({"nodes": nodes, "total": nodes.len(), "requested": ids.len()});

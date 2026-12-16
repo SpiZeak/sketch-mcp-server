@@ -57,6 +57,15 @@ fn sizing_name(v: i64) -> &'static str {
     }
 }
 
+fn pin_name(v: i64) -> &'static str {
+    match (v & 1 != 0, v & 4 != 0) {
+        (true, true) => "all",
+        (true, false) => "min",
+        (false, true) => "max",
+        (false, false) => "none",
+    }
+}
+
 fn size_pair(s: Option<&str>) -> Option<Value> {
     let (w, h) = parse_point(s?)?;
     (w > 0.0 || h > 0.0).then(|| json!({"width": w, "height": h}))
@@ -103,6 +112,20 @@ pub fn layout_fields(doc: &Document, idx: NodeIdx, out: &mut Value) {
             "horizontal": sizing_name(layer.horizontal_sizing.unwrap_or(0)),
             "vertical": sizing_name(layer.vertical_sizing.unwrap_or(0)),
         });
+    }
+    if layer.horizontal_pins.is_some() || layer.vertical_pins.is_some() {
+        out["pins"] = json!({
+            "horizontal": pin_name(layer.horizontal_pins.unwrap_or(0)),
+            "vertical": pin_name(layer.vertical_pins.unwrap_or(0)),
+        });
+    }
+    if let Some((w, h)) = layer.percentage_size.as_deref().and_then(parse_point)
+        && (w != 0.0 || h != 0.0)
+    {
+        out["percentageSize"] = json!({"width": w, "height": h});
+    }
+    if layer.has_explicit_constraints == Some(true) {
+        out["hasExplicitConstraints"] = json!(true);
     }
     if let Some(v) = size_pair(layer.min_size.as_deref()) {
         out["minSize"] = v;

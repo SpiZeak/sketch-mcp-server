@@ -9,8 +9,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{brief, id_value};
+use crate::render::LayoutEngine;
 use crate::sketch::document::{Document, NodeIdx};
 use crate::sketch::overrides::Overrides;
+use crate::sketch::raw::Frame;
 use crate::sketch::style;
 
 /// Instances nested deeper than this are not expanded, which also ends symbol cycles.
@@ -32,6 +34,12 @@ pub(crate) struct ShownNode {
     pub ov: Rc<Overrides>,
     /// How many instances enclose this layer.
     pub symbol_depth: usize,
+    /// The frame the shown layer takes, in its parent's layout coordinates.
+    pub frame: Frame,
+    /// Cumulative scale from enclosing instances.
+    pub scale: f64,
+    /// The displayed size of the parent, for relative sizing.
+    pub parent_size: Option<(f64, f64)>,
 }
 
 impl ShownNode {
@@ -40,6 +48,32 @@ impl ShownNode {
             idx,
             ov: Rc::new(Overrides::default()),
             symbol_depth: 0,
+            frame: Frame::default(),
+            scale: 1.0,
+            parent_size: None,
+        }
+    }
+
+    pub fn root_of(doc: &Document, idx: NodeIdx) -> Self {
+        let parent_size = doc.node(idx).parent.map(|p| {
+            let f = doc.node(p).frame();
+            (f.width, f.height)
+        });
+        Self {
+            frame: doc.node(idx).frame(),
+            parent_size,
+            ..Self::root(idx)
+        }
+    }
+
+    /// The frame as displayed, with the scale of enclosing instances applied.
+    pub fn display_frame(&self) -> Frame {
+        let s = self.scale;
+        Frame {
+            x: self.frame.x * s,
+            y: self.frame.y * s,
+            width: self.frame.width * s,
+            height: self.frame.height * s,
         }
     }
 
@@ -91,8 +125,9 @@ impl ShownNode {
     }
 
     /// Children in layer-list order. With `expand`, an instance's children are its master's
-    /// layers, with the instance's overrides (and those of enclosing instances) applied.
-    pub fn children(&self, doc: &Document, expand: bool) -> Vec<ShownNode> {
+    /// layers, with the instance's overrides (and those of enclosing instances) applied and
+    /// their frames laid out again for the instance's size.
+    pub fn children(&self, doc: &Document, expand: bool, layout: &mut LayoutEngine) -> Vec<ShownNode> {
         let node = doc.node(self.idx);
         if node.class() == "symbolInstance" {
             if !expand || self.symbol_depth >= MAX_SYMBOL_DEPTH {
@@ -102,25 +137,49 @@ impl ShownNode {
                 return Vec::new();
             };
             let inner = Rc::new(Overrides::from_instance(doc, self.idx).with_outer(&self.ov, self.id(doc)));
+            let node_scale = node.layer.scale.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
+            let master_frame = doc.node(master).frame();
+            let target = (self.frame.width / node_scale, self.frame.height / node_scale);
+            let frames = layout.child_frames(master, (master_frame.width, master_frame.height), target, &inner);
+            let parent_size = (self.display_frame().width, self.display_frame().height);
             return doc
                 .node(master)
                 .children
                 .iter()
                 .rev()
-                .map(|&c| ShownNode {
+                .zip(frames.into_iter().rev())
+                .map(|(&c, frame)| ShownNode {
                     idx: c,
                     ov: inner.clone(),
                     symbol_depth: self.symbol_depth + 1,
+                    frame,
+                    scale: self.scale * node_scale,
+                    parent_size: Some(parent_size),
                 })
                 .collect();
         }
+        let frames = if self.symbol_depth > 0 {
+            let original = node.frame();
+            layout.child_frames(
+                self.idx,
+                (original.width, original.height),
+                (self.frame.width, self.frame.height),
+                &self.ov,
+            )
+        } else {
+            node.children.iter().map(|&c| doc.node(c).frame()).collect()
+        };
         node.children
             .iter()
             .rev()
-            .map(|&c| ShownNode {
+            .zip(frames.into_iter().rev())
+            .map(|(&c, frame)| ShownNode {
                 idx: c,
                 ov: self.ov.clone(),
                 symbol_depth: self.symbol_depth,
+                frame,
+                scale: self.scale,
+                parent_size: Some((self.display_frame().width, self.display_frame().height)),
             })
             .collect()
     }
@@ -138,11 +197,10 @@ pub(crate) struct NodeFields {
 }
 
 pub(crate) fn node_json(doc: &Document, n: &ShownNode, fields: NodeFields) -> Value {
-    let node = doc.node(n.idx);
     let mut v = brief(doc, n.idx);
     let visible = n.is_visible(doc);
     if fields.details {
-        let f = node.frame();
+        let f = n.display_frame();
         v["position"] = json!({"x": f.x, "y": f.y});
         v["size"] = json!({"width": f.width, "height": f.height});
         v["isVisible"] = json!(visible);
@@ -182,18 +240,68 @@ pub(crate) fn walk(doc: &Document, root: NodeIdx, expand: bool, mut visit: impl 
         doc: &Document,
         n: &ShownNode,
         expand: bool,
+        layout: &mut LayoutEngine,
         path: &mut Vec<String>,
         visit: &mut impl FnMut(&ShownNode, &[String]),
     ) {
-        for c in n.children(doc, expand) {
+        for c in n.children(doc, expand, layout) {
             path.push(doc.node(c.idx).name().to_string());
             visit(&c, path);
-            go(doc, &c, expand, path, visit);
+            go(doc, &c, expand, layout, path, visit);
             path.pop();
         }
     }
     let mut path = Vec::new();
-    go(doc, &ShownNode::root(root), expand, &mut path, &mut visit);
+    let mut layout = LayoutEngine::new(doc);
+    go(
+        doc,
+        &ShownNode::root_of(doc, root),
+        expand,
+        &mut layout,
+        &mut path,
+        &mut visit,
+    );
+}
+
+/// Resolves an id such as `<instanceId>/<layerId>` (or a longer chain through nested
+/// instances) to the layer as that instance shows it, with its overrides and layout applied.
+pub(crate) fn shown_node_by_path(doc: &Document, id: &str) -> Result<ShownNode, String> {
+    let parts: Vec<&str> = id.split('/').collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return Err(format!("Invalid instance layer id: {id}"));
+    }
+    let first = doc
+        .find(parts[0])
+        .ok_or_else(|| format!("Node not found: {}", parts[0]))?;
+    let mut current = ShownNode::root_of(doc, first);
+    if parts.len() == 1 {
+        return Ok(current);
+    }
+    if doc.node(first).class() != "symbolInstance" {
+        return Err(format!(
+            "{} is not a symbol instance; use <instanceId>/<layerId> with an instance as the first part",
+            parts[0]
+        ));
+    }
+    let mut layout = LayoutEngine::new(doc);
+    for part in &parts[1..] {
+        let kids = current.children(doc, true, &mut layout);
+        let Some(next) = kids.into_iter().find(|k| doc.node(k.idx).id_str() == Some(*part)) else {
+            let ids: Vec<String> = current
+                .children(doc, true, &mut layout)
+                .into_iter()
+                .filter_map(|k| doc.node(k.idx).id_str().map(str::to_string))
+                .collect();
+            return Err(format!(
+                "Layer {} is not shown by instance {}; available layers: {}",
+                part,
+                parts[0],
+                ids.join(", ")
+            ));
+        };
+        current = next;
+    }
+    Ok(current)
 }
 
 /// Text layers whose shown text contains `query` (case-insensitive), inside instances too.
@@ -257,7 +365,7 @@ pub fn find_nodes_by_text(doc: &Document, query: &str, root: Option<NodeIdx>, li
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::{StructureOptions, component_spec, node_css, page_structure};
+    use crate::analysis::{StructureOptions, component_spec, node_css, node_info_by_id, page_structure};
     use crate::sketch::loader::load_config;
 
     /// A "Button" master with a label and a hidden badge, and two instances on a screen:
@@ -389,5 +497,103 @@ mod tests {
         assert_eq!(spec["variants"].as_array().unwrap().len(), 1);
         assert!(component_spec(&d, None, Some("Button"), 3).is_ok(), "found by its name");
         assert!(component_spec(&d, None, Some("Nope"), 3).is_err());
+    }
+
+    fn styled_doc() -> Document {
+        let c = |r: f64, g: f64, b: f64| json!({"red": r, "green": g, "blue": b, "alpha": 1});
+        load_config(&json!({"document": {"pages": [
+            {"_class": "page", "do_objectID": "P", "name": "Page", "layers": [
+                {"_class": "symbolMaster", "do_objectID": "M", "name": "Card", "symbolID": "S",
+                 "frame": {"x": 0, "y": 0, "width": 100, "height": 40}, "layers": [
+                    {"_class": "rectangle", "do_objectID": "BG", "name": "Background",
+                     "frame": {"x": 0, "y": 0, "width": 100, "height": 40},
+                     "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": {"red": 0, "green": 0, "blue": 0, "alpha": 1}}],
+                               "borders": [{"isEnabled": true, "thickness": 1, "position": 1, "color": {"red": 0, "green": 0, "blue": 0, "alpha": 1}}]}},
+                    {"_class": "text", "do_objectID": "L", "name": "Label",
+                     "frame": {"x": 10, "y": 5, "width": 50, "height": 20},
+                     "attributedString": {"string": "Default", "attributes": [{"location": 0, "length": 7, "attributes": {
+                        "MSAttributedStringFontAttribute": {"attributes": {"name": "Arial", "size": 10}},
+                        "MSAttributedStringColorAttribute": {"red": 0, "green": 0, "blue": 0, "alpha": 1}}}]}},
+                    {"_class": "text", "do_objectID": "B", "name": "Badge", "isVisible": false,
+                     "frame": {"x": 60, "y": 5, "width": 30, "height": 20}, "attributedString": {"string": "New"}}
+                 ]},
+                {"_class": "artboard", "do_objectID": "A", "name": "Screen", "frame": {"x": 200, "y": 0, "width": 300, "height": 200}, "layers": [
+                    {"_class": "symbolInstance", "do_objectID": "I1", "name": "Card", "symbolID": "S",
+                     "frame": {"x": 0, "y": 0, "width": 200, "height": 80},
+                     "overrideValues": [
+                        {"overrideName": "BG_color:fill-0", "value": c(0.0, 1.0, 0.0)},
+                        {"overrideName": "BG_color:border-0", "value": c(1.0, 0.0, 0.0)},
+                        {"overrideName": "L_stringValue", "value": "Buy now"},
+                        {"overrideName": "L_textColor", "value": c(1.0, 0.0, 0.0)},
+                        {"overrideName": "L_textHAlign", "value": "center"},
+                        {"overrideName": "B_isVisible", "value": 1}
+                     ]}
+                ]}
+            ]}
+        ]}}))
+        .unwrap()
+    }
+
+    #[test]
+    fn expanded_instances_apply_style_overrides_and_show_computed_sizes() {
+        let d = styled_doc();
+        let opts = StructureOptions {
+            include_details: true,
+            max_depth: 5,
+            max_nodes: 100,
+            include_text: true,
+            expand_instances: true,
+            ..Default::default()
+        };
+        let v = page_structure(&d, d.find("A").unwrap(), &opts);
+        let kids = v["children"][0]["children"].as_array().unwrap();
+        let bg = kids.iter().find(|c| c["id"] == "BG").unwrap();
+        assert_eq!(bg["size"]["width"], 200.0, "{bg}");
+        assert_eq!(bg["size"]["height"], 80.0, "{bg}");
+        let label = kids.iter().find(|c| c["id"] == "L").unwrap();
+        assert_eq!(label["position"]["x"], 20.0, "{label}");
+        assert_eq!(label["size"]["width"], 100.0, "{label}");
+        assert_eq!(label["text"], "Buy now");
+        let badge = kids.iter().find(|c| c["id"] == "B").unwrap();
+        assert_eq!(badge["isVisible"], true, "the override shows it: {badge}");
+
+        let css = node_css(&d, d.find("A").unwrap(), 5, 100, true)["css"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let bg_rule = css
+            .split(".background {")
+            .nth(1)
+            .and_then(|s| s.split('}').next())
+            .unwrap();
+        assert!(bg_rule.contains("background-color: #00ff00"), "{css}");
+        assert!(bg_rule.contains("border: 1px solid #ff0000"), "{css}");
+        assert!(bg_rule.contains("width: 200px"), "{css}");
+        assert!(bg_rule.contains("height: 80px"), "{css}");
+        let label_rule = css.split(".label {").nth(1).and_then(|s| s.split('}').next()).unwrap();
+        assert!(label_rule.contains("color: #ff0000"), "{css}");
+        assert!(label_rule.contains("text-align: center"), "{css}");
+        assert!(label_rule.contains("left: 20px"), "{css}");
+        assert!(label_rule.contains("font-size: 10px"), "{css}");
+    }
+
+    #[test]
+    fn node_info_for_an_instance_layer_shows_it_as_the_instance_does() {
+        let d = styled_doc();
+        let bg = node_info_by_id(&d, "I1/BG").unwrap();
+        assert_eq!(bg["size"]["width"], 200.0, "{bg}");
+        assert_eq!(bg["style"]["fills"][0]["color"]["hex"], "#00ff00", "{bg}");
+        assert_eq!(bg["style"]["borders"][0]["color"]["hex"], "#ff0000", "{bg}");
+        let label = node_info_by_id(&d, "I1/L").unwrap();
+        assert_eq!(label["text"]["content"], "Buy now");
+        assert_eq!(label["text"]["color"], "#ff0000");
+        assert_eq!(label["text"]["alignment"], "center");
+        assert_eq!(label["position"]["x"], 20.0, "{label}");
+        let badge = node_info_by_id(&d, "I1/B").unwrap();
+        assert_eq!(badge["isVisible"], true);
+        // A plain id still works, and a missing layer in the instance explains itself.
+        assert_eq!(node_info_by_id(&d, "I1").unwrap()["name"], "Card");
+        let err = node_info_by_id(&d, "I1/NOPE").unwrap_err();
+        assert!(err.contains("available layers"), "{err}");
     }
 }

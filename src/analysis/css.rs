@@ -12,8 +12,10 @@ use serde_json::{Map, Value, json};
 
 use super::content::ShownNode;
 use super::{QueryResult, id_value, tokens};
+use crate::render::LayoutEngine;
 use crate::render::fonts::{FontFace, document_fonts, family_candidates, resolve_font};
 use crate::sketch::document::{Document, NodeIdx, is_shape};
+use crate::sketch::overrides::Overrides;
 use crate::sketch::raw::{FlexItem, GroupLayout, parse_point};
 use crate::sketch::style::{self, Color, Fill, Gradient, Style, TextInfo, TextRun};
 use crate::sketch::tokens::StyleKind;
@@ -86,7 +88,17 @@ fn gradient_css(doc: &Document, g: &Gradient, w: f64, h: f64, opacity: f64) -> S
     let stops = stops.join(", ");
     match g.gradient_type {
         1 => format!("radial-gradient(circle, {stops})"),
-        2 => format!("conic-gradient({stops})"),
+        2 => {
+            let (fx, fy) = g.from_point();
+            let (tx, ty) = g.to_point();
+            let angle = ((tx - fx) * w).atan2(-(ty - fy) * h).to_degrees().rem_euclid(360.0);
+            format!(
+                "conic-gradient(from {}deg at {}% {}%, {stops})",
+                num(angle),
+                num(fx * 100.0),
+                num(fy * 100.0)
+            )
+        }
         _ => {
             let (fx, fy) = g.from_point();
             let (tx, ty) = g.to_point();
@@ -127,22 +139,43 @@ impl Rule {
     fn note(&mut self, note: impl Into<String>) {
         self.notes.push(note.into());
     }
+
+    fn remove(&mut self, prop: &str) {
+        self.decls.retain(|(p, _)| p != prop);
+    }
 }
 
-fn sizing_of(layer: &crate::sketch::raw::Layer) -> (i64, i64) {
-    (layer.horizontal_sizing.unwrap_or(0), layer.vertical_sizing.unwrap_or(0))
+fn sizing_of(doc: &Document, idx: NodeIdx, ov: &Overrides) -> (i64, i64) {
+    let layer = &doc.node(idx).layer;
+    let id = doc.node(idx).id_str().unwrap_or("");
+    (
+        ov.get_sizing(id, "horizontalSizing")
+            .or(layer.horizontal_sizing)
+            .unwrap_or(0),
+        ov.get_sizing(id, "verticalSizing")
+            .or(layer.vertical_sizing)
+            .unwrap_or(0),
+    )
 }
 
 /// The CSS for one layer. `root` leaves out its position, which only matters on the canvas.
-pub fn layer_rule(doc: &Document, idx: NodeIdx, root: bool) -> Rule {
+fn rule_for(
+    doc: &Document,
+    idx: NodeIdx,
+    root: bool,
+    ov: &Overrides,
+    f: crate::sketch::raw::Frame,
+    parent_size: Option<(f64, f64)>,
+) -> Rule {
     let node = doc.node(idx);
     let layer = &node.layer;
     let class = node.class();
-    let f = node.frame();
-    let style: Style = style::parse_raw(&layer.style);
+    let style: Style = ov.style_for(doc, idx);
     let mut r = Rule::default();
+    let id = node.id_str().unwrap_or("");
+    let visible = ov.get_bool(id, "isVisible").unwrap_or(layer.is_visible);
 
-    if !layer.is_visible {
+    if !visible {
         r.set("display", "none");
     }
 
@@ -155,14 +188,23 @@ pub fn layer_rule(doc: &Document, idx: NodeIdx, root: bool) -> Rule {
     let in_stack = parent_layout.is_some() && !item.ignore_layout;
     if parent.is_some() && !in_stack {
         r.set("position", "absolute");
-        r.set("left", px(f.x));
-        r.set("top", px(f.y));
+        if layer.horizontal_pins.is_none() {
+            r.set("left", px(f.x));
+        }
+        if layer.vertical_pins.is_none() {
+            r.set("top", px(f.y));
+        }
     }
 
     // Size.
-    let (ws, hs) = sizing_of(layer);
+    let (ws, hs) = sizing_of(doc, idx, ov);
     let horizontal_parent = parent_layout.as_ref().map(|l| l.flex_direction == 0);
-    let parent_size = parent.map(|p| doc.node(p).frame());
+    let parent_size = parent_size.or_else(|| {
+        parent.map(|p| {
+            let f = doc.node(p).frame();
+            (f.width, f.height)
+        })
+    });
     for (axis, sizing, len, main_if_horizontal) in [("width", ws, f.width, true), ("height", hs, f.height, false)] {
         match sizing {
             2 if in_stack => {
@@ -180,8 +222,8 @@ pub fn layer_rule(doc: &Document, idx: NodeIdx, root: bool) -> Rule {
                 }
             }
             3 => match parent_size {
-                Some(p) if (if main_if_horizontal { p.width } else { p.height }) > 0.0 => {
-                    let whole = if main_if_horizontal { p.width } else { p.height };
+                Some((pw, ph)) if (if main_if_horizontal { pw } else { ph }) > 0.0 => {
+                    let whole = if main_if_horizontal { pw } else { ph };
                     r.set(axis, format!("{}%", num(len / whole * 100.0)));
                 }
                 _ => r.set(axis, px(len)),
@@ -194,6 +236,72 @@ pub fn layer_rule(doc: &Document, idx: NodeIdx, root: bool) -> Rule {
                     r.set(axis, px(len));
                 }
             }
+        }
+    }
+    // Pins: place each axis against the edges it is pinned to. Two pins on a fixed axis
+    // stretch it, so its fixed size is removed.
+    if parent.is_some() && !in_stack {
+        let place = |r: &mut Rule,
+                     pins: i64,
+                     sizing: i64,
+                     pos: f64,
+                     size: f64,
+                     dim: Option<f64>,
+                     start_prop: &str,
+                     end_prop: &str,
+                     size_prop: &str| {
+            let start_pinned = pins & 1 != 0;
+            let end_pinned = pins & 4 != 0;
+            let relative = sizing == 3;
+            if start_pinned && end_pinned && !relative {
+                r.set(start_prop, px(pos));
+                if let Some(d) = dim {
+                    r.set(end_prop, px((d - pos - size).max(0.0)));
+                }
+                r.remove(size_prop);
+            } else if end_pinned && !start_pinned {
+                if let Some(d) = dim {
+                    r.set(end_prop, px((d - pos - size).max(0.0)));
+                } else {
+                    r.set(start_prop, px(pos));
+                }
+            } else if start_pinned {
+                r.set(start_prop, px(pos));
+            } else if relative {
+                if let Some(d) = dim.filter(|d| *d > 0.0) {
+                    r.set(start_prop, format!("{}%", num(pos / d * 100.0)));
+                } else {
+                    r.set(start_prop, px(pos));
+                }
+            } else {
+                r.set(start_prop, px(pos));
+            }
+        };
+        if let Some(pins) = layer.horizontal_pins {
+            place(
+                &mut r,
+                pins,
+                ws,
+                f.x,
+                f.width,
+                parent_size.map(|p| p.0),
+                "left",
+                "right",
+                "width",
+            );
+        }
+        if let Some(pins) = layer.vertical_pins {
+            place(
+                &mut r,
+                pins,
+                hs,
+                f.y,
+                f.height,
+                parent_size.map(|p| p.1),
+                "top",
+                "bottom",
+                "height",
+            );
         }
     }
     if let Some((w, h)) = layer.min_size.as_deref().and_then(parse_point) {
@@ -216,7 +324,7 @@ pub fn layer_rule(doc: &Document, idx: NodeIdx, root: bool) -> Rule {
     // Own layout.
     let layout: GroupLayout = style::parse_raw(&layer.group_layout);
     if layout.is_flex() {
-        r.set("display", if layer.is_visible { "flex" } else { "none" });
+        r.set("display", if visible { "flex" } else { "none" });
         r.set(
             "flex-direction",
             if layout.flex_direction == 0 { "row" } else { "column" },
@@ -278,7 +386,22 @@ pub fn layer_rule(doc: &Document, idx: NodeIdx, root: bool) -> Rule {
 
     // Appearance.
     if class == "text" {
-        text_decls(doc, idx, &style, &mut r);
+        let info = text_decls(doc, idx, &style, ov, &mut r);
+        if visible {
+            match info.vertical_alignment {
+                1 => {
+                    r.set("display", "flex");
+                    r.set("flex-direction", "column");
+                    r.set("justify-content", "center");
+                }
+                2 => {
+                    r.set("display", "flex");
+                    r.set("flex-direction", "column");
+                    r.set("justify-content", "flex-end");
+                }
+                _ => {}
+            }
+        }
     } else {
         let fills: Vec<&Fill> = style.enabled_fills().filter(|fl| !fl.is_tint()).collect();
         let legacy_tint = layer.group_behavior.is_none() && matches!(class, "group" | "symbolMaster");
@@ -300,7 +423,13 @@ pub fn layer_rule(doc: &Document, idx: NodeIdx, root: bool) -> Rule {
         let tint = style
             .enabled_fills()
             .find(|fl| fl.is_tint() || (fl.layering_type.is_none() && (legacy_tint || class == "symbolInstance")));
-        if let Some(t) = tint.filter(|t| t.fill_type == 0) {
+        if let Some(c) = ov
+            .get_color(id, "fillColor")
+            .filter(|_| matches!(class, "group" | "symbolMaster" | "symbolInstance"))
+        {
+            r.set("color", color_css(doc, &c, 1.0));
+            r.note("tint: colour the content with currentColor");
+        } else if let Some(t) = tint.filter(|t| t.fill_type == 0) {
             r.set("color", color_css(doc, &t.color.unwrap_or_default(), t.opacity()));
             r.note("tint: colour the content with currentColor");
         }
@@ -332,13 +461,53 @@ pub fn layer_rule(doc: &Document, idx: NodeIdx, root: bool) -> Rule {
     if opacity < 1.0 {
         r.set("opacity", num(opacity));
     }
+    if style.blend_mode() != 0 {
+        r.set("mix-blend-mode", style::blend_mode_name(style.blend_mode()));
+    }
+    let mut filters: Vec<String> = Vec::new();
+    if let Some(cc) = style.color_controls.as_ref().filter(|c| c.is_active()) {
+        if cc.hue.abs() > 1e-9 {
+            filters.push(format!("hue-rotate({}deg)", num(cc.hue)));
+        }
+        if (cc.saturation - 1.0).abs() > 1e-9 {
+            filters.push(format!("saturate({})", num(cc.saturation.max(0.0))));
+        }
+        if cc.brightness.abs() > 1e-9 {
+            filters.push(format!("brightness({})", num((1.0 + cc.brightness).max(0.0))));
+        }
+        if (cc.contrast - 1.0).abs() > 1e-9 {
+            filters.push(format!("contrast({})", num(cc.contrast)));
+        }
+        r.note("image color controls: approximated as CSS filters");
+    }
     if let Some(b) = style.layer_blur() {
         let radius = b.radius.unwrap_or(10.0) / 2.0;
         match b.blur_type {
-            0 => r.set("filter", format!("blur({})", px(radius))),
-            3 => r.set("backdrop-filter", format!("blur({})", px(radius))),
-            _ => r.note("motion or zoom blur"),
+            0 => filters.push(format!("blur({})", px(radius))),
+            1 => {
+                filters.push(format!("blur({})", px(radius)));
+                r.note(format!(
+                    "motion blur approximated as a uniform blur (angle {} deg)",
+                    num(b.motion_angle.unwrap_or(0.0))
+                ));
+            }
+            2 => {
+                filters.push(format!("blur({})", px(radius)));
+                r.note("zoom blur approximated as a uniform blur");
+            }
+            3 => {
+                let mut backdrop = format!("blur({})", px(radius));
+                if let Some(s) = b.saturation.filter(|s| (*s - 1.0).abs() > 1e-9) {
+                    backdrop.push_str(&format!(" saturate({})", num(s.max(0.0))));
+                }
+                r.set("backdrop-filter", backdrop.clone());
+                r.set("-webkit-backdrop-filter", backdrop);
+            }
+            _ => r.note("unknown blur type"),
         }
+    }
+    if !filters.is_empty() {
+        r.set("filter", filters.join(" "));
     }
     let mut transform = Vec::new();
     if layer.rotation != 0.0 {
@@ -643,8 +812,8 @@ fn text_info_decls(doc: &Document, info: &TextInfo, r: &mut Rule) {
     }
 }
 
-fn text_decls(doc: &Document, idx: NodeIdx, style: &Style, r: &mut Rule) {
-    let info = TextInfo::parse(&doc.node(idx).layer.attributed_string, style);
+fn text_decls(doc: &Document, idx: NodeIdx, style: &Style, ov: &Overrides, r: &mut Rule) -> TextInfo {
+    let info = ov.text_info(doc, idx, style);
     text_info_decls(doc, &info, r);
     let mixed = info.runs.windows(2).any(|w| {
         w[0].font_name != w[1].font_name || w[0].font_size != w[1].font_size || w[0].color.hex() != w[1].color.hex()
@@ -652,6 +821,7 @@ fn text_decls(doc: &Document, idx: NodeIdx, style: &Style, r: &mut Rule) {
     if mixed {
         r.note("mixed text styles: the most used run is shown");
     }
+    info
 }
 
 fn style_class(kind: StyleKind, name: &str) -> String {
@@ -683,7 +853,8 @@ pub fn node_css(doc: &Document, idx: NodeIdx, max_depth: usize, max_nodes: usize
     let mut used: HashSet<String> = HashSet::new();
     let mut count = 0usize;
     let mut truncated = false;
-    let mut stack = vec![(ShownNode::root(idx), 0usize)];
+    let mut layout = LayoutEngine::new(doc);
+    let mut stack = vec![(ShownNode::root_of(doc, idx), 0usize)];
     while let Some((shown, depth)) = stack.pop() {
         if count >= max_nodes {
             truncated = true;
@@ -704,7 +875,14 @@ pub fn node_css(doc: &Document, idx: NodeIdx, max_depth: usize, max_nodes: usize
             class = format!("{class}-{n}");
         }
         let comment = format!("{} ({})", node.name(), node.id_str().unwrap_or(""));
-        let mut rule = layer_rule(doc, i, i == idx && !inside_instance);
+        let mut rule = rule_for(
+            doc,
+            i,
+            i == idx && !inside_instance,
+            &shown.ov,
+            shown.display_frame(),
+            shown.parent_size,
+        );
         if inside_instance {
             rule.decls.retain(|(p, v)| !(p == "display" && v == "none"));
         }
@@ -717,7 +895,7 @@ pub fn node_css(doc: &Document, idx: NodeIdx, max_depth: usize, max_nodes: usize
         };
         if opens {
             // The topmost layer comes first in a stack and in reading order, so it is pushed last.
-            let kids = shown.children(doc, expand);
+            let kids = shown.children(doc, expand, &mut layout);
             if depth < max_depth {
                 stack.extend(kids.into_iter().rev().map(|c| (c, depth + 1)));
             } else if !kids.is_empty() {
@@ -803,7 +981,17 @@ fn master_rules(doc: &Document, master: NodeIdx, max_depth: usize) -> BTreeMap<S
     let mut out = BTreeMap::new();
     let mut stack = vec![(master, String::new(), 0usize)];
     while let Some((i, path, depth)) = stack.pop() {
-        let rule = layer_rule(doc, i, i == master);
+        let rule = rule_for(
+            doc,
+            i,
+            i == master,
+            &Overrides::default(),
+            doc.node(i).frame(),
+            doc.node(i).parent.map(|p| {
+                let f = doc.node(p).frame();
+                (f.width, f.height)
+            }),
+        );
         out.entry(path.clone())
             .or_insert_with(|| rule.decls.into_iter().collect());
         let node = doc.node(i);

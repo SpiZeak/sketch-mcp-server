@@ -39,8 +39,8 @@ impl Ctx<'_> {
                 n(r)
             );
         } else {
-            if g.gradient_type == 2 {
-                self.warn("Angular gradients are drawn as linear gradients");
+            if g.gradient_type == 2 && !g.stops.is_empty() {
+                self.warn("Angular gradients in strokes are drawn as linear gradients");
             }
             let _ = write!(
                 self.defs,
@@ -52,6 +52,96 @@ impl Ctx<'_> {
             );
         }
         id
+    }
+
+    /// An angular (conic) gradient as a fan of coloured wedges clipped to the shape. SVG has no
+    /// conic gradient standard and resvg does not support the CSS one, so the fan approximates
+    /// the stops around the centre at 96 samples.
+    pub(super) fn angular_gradient(
+        &mut self,
+        g: &Gradient,
+        f: Frame,
+        d: &str,
+        rule: &str,
+        fill_opacity: f64,
+    ) -> String {
+        let mut stops: Vec<_> = g.stops.iter().collect();
+        stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+        if stops.is_empty() {
+            return String::new();
+        }
+        let (fx, fy) = g.from_point();
+        let (tx, ty) = g.to_point();
+        let (cx, cy) = (f.x + fx * f.width, f.y + fy * f.height);
+        let (dx, dy) = ((tx - fx) * f.width, (ty - fy) * f.height);
+        let start = if dx == 0.0 && dy == 0.0 { 0.0 } else { dy.atan2(dx) };
+        let corners = [
+            (f.x, f.y),
+            (f.x + f.width, f.y),
+            (f.x, f.y + f.height),
+            (f.x + f.width, f.y + f.height),
+        ];
+        let radius = corners
+            .iter()
+            .map(|(x, y)| (x - cx).hypot(y - cy))
+            .fold(0.0, f64::max)
+            .max(1.0)
+            + 1.0;
+        let sample = |t: f64| -> Color {
+            let t = t.rem_euclid(1.0);
+            if t <= stops[0].position {
+                return stops[0].color.unwrap_or_default();
+            }
+            let last = stops[stops.len() - 1];
+            if t >= last.position {
+                return last.color.unwrap_or_default();
+            }
+            for pair in stops.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if t >= a.position && t <= b.position && (b.position - a.position).abs() > 1e-12 {
+                    let k = (t - a.position) / (b.position - a.position);
+                    let lerp = |x: f64, y: f64| x + (y - x) * k;
+                    let ca = a.color.unwrap_or_default();
+                    let cb = b.color.unwrap_or_default();
+                    return Color {
+                        red: lerp(ca.red, cb.red),
+                        green: lerp(ca.green, cb.green),
+                        blue: lerp(ca.blue, cb.blue),
+                        alpha: lerp(ca.alpha, cb.alpha),
+                        swatch: None,
+                    };
+                }
+            }
+            last.color.unwrap_or_default()
+        };
+        let clip = self.clip_path(d, rule, "");
+        let count = 96usize;
+        let mut wedges = String::new();
+        for i in 0..count {
+            let t0 = i as f64 / count as f64;
+            let t1 = (i + 1) as f64 / count as f64;
+            let a0 = start + t0 * std::f64::consts::TAU;
+            let a1 = start + t1 * std::f64::consts::TAU + 0.001;
+            let x0 = cx + radius * a0.cos();
+            let y0 = cy + radius * a0.sin();
+            let x1 = cx + radius * a1.cos();
+            let y1 = cy + radius * a1.sin();
+            let c = sample((t0 + t1) / 2.0);
+            let alpha = (c.alpha * fill_opacity).clamp(0.0, 1.0);
+            let _ = write!(
+                wedges,
+                r#"<path d="M{} {}L{} {}L{} {}Z" fill="{}" fill-opacity="{}"/>"#,
+                n(cx),
+                n(cy),
+                n(x0),
+                n(y0),
+                n(x1),
+                n(y1),
+                c.hex_rgb(),
+                n(alpha)
+            );
+        }
+        format!(r#"<g clip-path="url(#{clip})">{wedges}</g>"#)
     }
 
     /// `(paint, opacity)` for a solid or gradient fill/border.
@@ -75,13 +165,21 @@ impl Ctx<'_> {
         for fill in style.enabled_fills() {
             match fill.fill_type {
                 0 | 1 => {
-                    let (paint, opacity) =
-                        self.paint_server(fill.fill_type, fill.color, fill.gradient.as_ref(), fill.opacity(), f);
-                    let _ = write!(out, r#"<path d="{d}" fill="{paint}" fill-rule="{rule}""#);
-                    if opacity < 1.0 {
-                        let _ = write!(out, r#" fill-opacity="{}""#, n(opacity.max(0.0)));
+                    if let Some(g) = fill
+                        .gradient
+                        .as_ref()
+                        .filter(|g| fill.fill_type == 1 && g.gradient_type == 2)
+                    {
+                        out.push_str(&self.angular_gradient(g, f, d, rule, fill.opacity()));
+                    } else {
+                        let (paint, opacity) =
+                            self.paint_server(fill.fill_type, fill.color, fill.gradient.as_ref(), fill.opacity(), f);
+                        let _ = write!(out, r#"<path d="{d}" fill="{paint}" fill-rule="{rule}""#);
+                        if opacity < 1.0 {
+                            let _ = write!(out, r#" fill-opacity="{}""#, n(opacity.max(0.0)));
+                        }
+                        out.push_str("/>");
                     }
-                    out.push_str("/>");
                 }
                 4 => {
                     let aspect = match fill.pattern_fill_type {
@@ -111,14 +209,40 @@ impl Ctx<'_> {
                 _ => {}
             }
         }
-        let options = style.border_options.clone().unwrap_or_default();
         for border in style.enabled_borders() {
             let svg = match &border.sides {
                 Some(sides) => self.side_border(border, sides, f),
-                None => self.stroke(d, rule, border, &options, f, closed),
+                None => self.stroke(d, rule, border, f, closed, style),
             };
             out.push_str(&svg);
         }
+    }
+
+    /// An SVG `<marker>` for a Sketch line ending (`startMarkerType`/`endMarkerType`).
+    fn marker(&mut self, kind: i64, paint: &str, opacity: f64) -> Option<String> {
+        let body = match kind {
+            1 => format!(
+                r#"<path d="M-5 -2L0 0L-5 2" fill="none" stroke="{paint}" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>"#
+            ),
+            2 => format!(r#"<path d="M-5 -2.5L0 0L-5 2.5Z" fill="{paint}"/>"#),
+            3 => format!(r#"<path d="M0 -2.5L0 2.5" fill="none" stroke="{paint}" stroke-width="1"/>"#),
+            4 => format!(r#"<circle cx="0" cy="0" r="2" fill="none" stroke="{paint}" stroke-width="1"/>"#),
+            5 => format!(r#"<circle cx="0" cy="0" r="2" fill="{paint}"/>"#),
+            6 => format!(r#"<rect x="-2" y="-2" width="4" height="4" fill="none" stroke="{paint}" stroke-width="1"/>"#),
+            7 => format!(r#"<rect x="-2" y="-2" width="4" height="4" fill="{paint}"/>"#),
+            _ => return None,
+        };
+        let id = self.id("k");
+        let op = if opacity < 1.0 {
+            format!(r#" opacity="{}""#, n(opacity.max(0.0)))
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            self.defs,
+            r#"<marker id="{id}" viewBox="-6 -3 6 6" markerWidth="6" markerHeight="6" markerUnits="strokeWidth" refX="0" refY="0" orient="auto-start-reverse"{op}>{body}</marker>"#
+        );
+        Some(id)
     }
 
     /// A border with its own thickness per side (Sketch 2025+, rectangular layers only),
@@ -170,11 +294,13 @@ impl Ctx<'_> {
         d: &str,
         rule: &str,
         border: &Border,
-        options: &style::BorderOptions,
         f: Frame,
         closed: bool,
+        layer_style: &Style,
     ) -> String {
         let mut out = String::new();
+        let empty_options = style::BorderOptions::default();
+        let options = layer_style.border_options.as_ref().unwrap_or(&empty_options);
         let t = border.thickness();
         if t <= 0.0 {
             return out;
@@ -203,6 +329,21 @@ impl Ctx<'_> {
             1 => attrs.push_str(r#" stroke-linejoin="round""#),
             2 => attrs.push_str(r#" stroke-linejoin="bevel""#),
             _ => {}
+        }
+        if let Some(limit) = layer_style.miter_limit.filter(|v| v.is_finite() && *v > 0.0) {
+            let _ = write!(attrs, r#" stroke-miterlimit="{}""#, n(limit));
+        }
+        if !closed {
+            if layer_style.start_marker_type != 0
+                && let Some(id) = self.marker(layer_style.start_marker_type, &paint, opacity)
+            {
+                let _ = write!(attrs, r#" marker-start="url(#{id})""#);
+            }
+            if layer_style.end_marker_type != 0
+                && let Some(id) = self.marker(layer_style.end_marker_type, &paint, opacity)
+            {
+                let _ = write!(attrs, r#" marker-end="url(#{id})""#);
+            }
         }
         match (closed, border.position) {
             // Inside: a double-width stroke clipped to the shape.
@@ -243,18 +384,32 @@ impl Ctx<'_> {
     /// effects' reach so zero-height layers (lines) still render.
     pub(super) fn effects(&mut self, style: &Style, f: Frame) -> Option<String> {
         let shadows: Vec<_> = style.shadows.iter().filter(|s| s.is_enabled).collect();
+        let inner_shadows: Vec<_> = style.inner_shadows.iter().filter(|s| s.is_enabled).collect();
+        let color_controls = style.color_controls.as_ref().filter(|c| c.is_active());
         let layer_blur = style.layer_blur();
-        let blur = layer_blur
-            .filter(|b| b.blur_type == 0)
-            .map(|b| b.radius.unwrap_or(10.0))
-            .filter(|r| *r > 0.0);
-        if layer_blur.is_some_and(|b| b.blur_type != 0) {
-            self.warn("Background and motion blurs are not rendered");
+        let mut blur: Option<(f64, f64)> = None;
+        if let Some(b) = layer_blur {
+            let r = b.radius.unwrap_or(10.0) / 2.0;
+            if r > 0.0 {
+                match b.blur_type {
+                    0 => blur = Some((r, r)),
+                    // Motion blur is directional. A Gaussian with one standard deviation per
+                    // axis follows the angle on the axes it can, and averages the rest.
+                    1 => {
+                        let angle = b.motion_angle.unwrap_or(0.0).to_radians();
+                        blur = Some(((r * angle.cos().abs()).max(0.01), (r * angle.sin().abs()).max(0.01)));
+                    }
+                    2 => {
+                        self.warn("Zoom blur is approximated as a Gaussian blur");
+                        blur = Some((r, r));
+                    }
+                    // Background blur is painted by the parent from what is behind the layer.
+                    3 => {}
+                    _ => self.warn("Unknown blur type is not rendered"),
+                }
+            }
         }
-        if style.inner_shadows.iter().any(|s| s.is_enabled) {
-            self.warn("Inner shadows are not rendered");
-        }
-        if shadows.is_empty() && blur.is_none() {
+        if shadows.is_empty() && inner_shadows.is_empty() && blur.is_none() && color_controls.is_none() {
             return None;
         }
         let border_reach = style
@@ -267,8 +422,9 @@ impl Ctx<'_> {
             .fold(0.0, f64::max);
         let reach = shadows
             .iter()
+            .chain(inner_shadows.iter())
             .map(|s| s.blur_radius * 2.0 + s.offset_x.abs().max(s.offset_y.abs()) + s.spread.abs())
-            .fold(blur.unwrap_or(0.0) * 2.0, f64::max)
+            .fold(blur.map_or(0.0, |(x, y)| x.max(y)) * 2.0, f64::max)
             + border_reach
             + 2.0;
         let id = self.id("f");
@@ -279,17 +435,56 @@ impl Ctx<'_> {
             n(f.width + reach * 2.0),
             n(f.height + reach * 2.0)
         );
-        let source = match blur {
-            Some(r) => {
+        let mut source = String::from("SourceGraphic");
+        if let Some(cc) = color_controls {
+            let mut step = 0;
+            let next = |n: &mut usize| {
+                *n += 1;
+                format!("cc{n}")
+            };
+            if cc.hue.abs() > 1e-9 {
+                let r = next(&mut step);
                 let _ = write!(
                     fx,
-                    r#"<feGaussianBlur in="SourceGraphic" stdDeviation="{}" result="blurred"/>"#,
-                    n(r / 2.0)
+                    r#"<feColorMatrix in="{source}" type="hueRotate" values="{}" result="{r}"/>"#,
+                    n(cc.hue)
                 );
-                "blurred"
+                source = r;
             }
-            None => "SourceGraphic",
-        };
+            if (cc.saturation - 1.0).abs() > 1e-9 {
+                let r = next(&mut step);
+                let _ = write!(
+                    fx,
+                    r#"<feColorMatrix in="{source}" type="saturate" values="{}" result="{r}"/>"#,
+                    n(cc.saturation.max(0.0))
+                );
+                source = r;
+            }
+            if cc.brightness.abs() > 1e-9 || (cc.contrast - 1.0).abs() > 1e-9 {
+                let r = next(&mut step);
+                let intercept = 0.5 * (1.0 - cc.contrast) + cc.brightness;
+                let _ = write!(fx, r#"<feComponentTransfer in="{source}" result="{r}">"#);
+                for ch in ["R", "G", "B"] {
+                    let _ = write!(
+                        fx,
+                        r#"<feFunc{ch} type="linear" slope="{}" intercept="{}"/>"#,
+                        n(cc.contrast),
+                        n(intercept)
+                    );
+                }
+                fx.push_str("</feComponentTransfer>");
+                source = r;
+            }
+        }
+        if let Some((sx, sy)) = blur {
+            let _ = write!(
+                fx,
+                r#"<feGaussianBlur in="{source}" stdDeviation="{} {}" result="blurred"/>"#,
+                n(sx),
+                n(sy)
+            );
+            source = "blurred".into();
+        }
         let mut merge = String::new();
         for (i, s) in shadows.iter().enumerate() {
             let c = s.color.unwrap_or_default();
@@ -304,8 +499,39 @@ impl Ctx<'_> {
             );
             let _ = write!(merge, r#"<feMergeNode in="s{i}"/>"#);
         }
-        if !shadows.is_empty() {
-            let _ = write!(fx, r#"<feMerge>{merge}<feMergeNode in="{source}"/></feMerge>"#);
+        let mut inner_merge = String::new();
+        for (i, s) in inner_shadows.iter().enumerate() {
+            let c = s.color.unwrap_or_default();
+            let _ = write!(
+                fx,
+                r#"<feComponentTransfer in="SourceAlpha" result="inv{i}"><feFuncA type="table" tableValues="1 0"/></feComponentTransfer>"#
+            );
+            let mut alpha_in = format!("inv{i}");
+            if s.spread.abs() > 1e-9 {
+                let operator = if s.spread > 0.0 { "dilate" } else { "erode" };
+                let _ = write!(
+                    fx,
+                    r#"<feMorphology in="{alpha_in}" operator="{operator}" radius="{}" result="morph{i}"/>"#,
+                    n(s.spread.abs())
+                );
+                alpha_in = format!("morph{i}");
+            }
+            let _ = write!(
+                fx,
+                r#"<feGaussianBlur in="{alpha_in}" stdDeviation="{}" result="iblur{i}"/><feOffset dx="{}" dy="{}" result="ioff{i}"/><feFlood flood-color="{}" flood-opacity="{}" result="ifc{i}"/><feComposite in="ifc{i}" in2="ioff{i}" operator="in" result="is{i}"/><feComposite in="is{i}" in2="SourceAlpha" operator="in" result="ic{i}"/>"#,
+                n(s.blur_radius / 2.0),
+                n(s.offset_x),
+                n(s.offset_y),
+                c.hex_rgb(),
+                n(c.alpha)
+            );
+            let _ = write!(inner_merge, r#"<feMergeNode in="ic{i}"/>"#);
+        }
+        if !shadows.is_empty() || !inner_shadows.is_empty() {
+            let _ = write!(
+                fx,
+                r#"<feMerge>{merge}<feMergeNode in="{source}"/>{inner_merge}</feMerge>"#
+            );
         }
         fx.push_str("</filter>");
         self.defs.push_str(&fx);

@@ -1,6 +1,6 @@
 [package]
 name = "sketch-mcp-server"
-version = "2.1.6"
+version = "2.2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "MCP server that loads Sketch design files and exposes their structure, styles and rendered images to AI tools"
@@ -16,6 +16,8 @@ base64 = "0.23.1"
 harfrust = "0.16"
 # Already built for usvg; reads image sizes to resample images for PNG output.
 imagesize = "0.15"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+image-webp = "0.2.5"
 resvg = "0.51"
 # chrono is left out of the defaults because of RUSTSEC-2026-0543.
 rmcp = { version = "3.15", default-features = false, features = ["macros", "server", "transport-io", "transport-streamable-http-server"] }

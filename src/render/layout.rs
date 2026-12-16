@@ -13,6 +13,7 @@ use crate::sketch::style;
 
 const FIT: i64 = 1;
 const FILL: i64 = 2;
+const RELATIVE: i64 = 3;
 
 /// A child placed by the stack, in layout order.
 struct Item {
@@ -61,6 +62,24 @@ impl Ctx<'_> {
         let p = &doc.node(parent).layer;
         let horizontal = layout.flex_direction == 0;
         let (w, h) = size;
+        let parent_old = doc.node(parent).frame();
+        let relative_width = |c: NodeIdx, stored: f64| {
+            let layer = &doc.node(c).layer;
+            let pct = layer
+                .percentage_size
+                .as_deref()
+                .and_then(parse_point)
+                .map(|p| p.0)
+                .filter(|p| *p > 0.0)
+                .unwrap_or_else(|| {
+                    if parent_old.width > 0.0 {
+                        stored / parent_old.width
+                    } else {
+                        1.0
+                    }
+                });
+            pct * w
+        };
         let inner_w = (w - p.left_padding - p.right_padding).max(0.0);
         let inner_h = (h - p.top_padding - p.bottom_padding).max(0.0);
         let children = doc.node(parent).children.clone();
@@ -79,6 +98,7 @@ impl Ctx<'_> {
                 FILL if !horizontal => Some(inner_w),
                 FILL => None,
                 FIT => Some(self.fit_size(c, ov, None, 0).0),
+                RELATIVE => Some(relative_width(c, stored.width)),
                 _ => Some(stored.width),
             }
             .map(|w| clamp_axis(w, min_w, max_w));
@@ -109,12 +129,29 @@ impl Ctx<'_> {
         // Heights, now that widths (and so text wrapping) are known.
         for item in &mut items {
             let (_, hs) = self.sizing(item.idx, ov);
+            let layer = &doc.node(item.idx).layer;
             let stored = doc.node(item.idx).frame();
             let ((_, min_h), (_, max_h)) = limits(doc, item.idx);
             item.height = match hs {
                 FILL if horizontal => Some(inner_h),
                 FILL => None,
                 FIT => Some(self.fit_size(item.idx, ov, item.width, 0).1),
+                RELATIVE => Some(
+                    layer
+                        .percentage_size
+                        .as_deref()
+                        .and_then(parse_point)
+                        .map(|p| p.1)
+                        .filter(|p| *p > 0.0)
+                        .unwrap_or_else(|| {
+                            if parent_old.height > 0.0 {
+                                stored.height / parent_old.height
+                            } else {
+                                1.0
+                            }
+                        })
+                        * h,
+                ),
                 _ => Some(stored.height),
             }
             .map(|h| clamp_axis(h, min_h, max_h));
@@ -213,6 +250,7 @@ impl Ctx<'_> {
         } else {
             (p.top_padding, p.left_padding)
         };
+        let parent_old = doc.node(parent).frame();
         let children = doc.node(parent).children.clone();
         let mut frames = vec![None; children.len()];
         let gap = layout.all_gutters_gap;
@@ -226,13 +264,30 @@ impl Ctx<'_> {
             let (ws, hs) = self.sizing(c, ov);
             let stored = doc.node(c).frame();
             let fitted = (ws == FIT || hs == FIT).then(|| self.fit_size(c, ov, None, 0));
+            let pct = doc.node(c).layer.percentage_size.as_deref().and_then(parse_point);
             let w = if ws == FIT {
                 fitted.map_or(stored.width, |f| f.0)
+            } else if ws == RELATIVE {
+                pct.map(|p| p.0).filter(|p| *p > 0.0).unwrap_or_else(|| {
+                    if parent_old.width > 0.0 {
+                        stored.width / parent_old.width
+                    } else {
+                        1.0
+                    }
+                }) * size.0
             } else {
                 stored.width
             };
             let h = if hs == FIT {
                 fitted.map_or(stored.height, |f| f.1)
+            } else if hs == RELATIVE {
+                pct.map(|p| p.1).filter(|p| *p > 0.0).unwrap_or_else(|| {
+                    if parent_old.height > 0.0 {
+                        stored.height / parent_old.height
+                    } else {
+                        1.0
+                    }
+                }) * size.1
             } else {
                 stored.height
             };
@@ -316,10 +371,10 @@ impl Ctx<'_> {
         let node = self.doc.node(idx);
         let id = node.id_str().unwrap_or("");
         (
-            ov.get_i64(id, "horizontalSizing")
+            ov.get_sizing(id, "horizontalSizing")
                 .or(node.layer.horizontal_sizing)
                 .unwrap_or(0),
-            ov.get_i64(id, "verticalSizing")
+            ov.get_sizing(id, "verticalSizing")
                 .or(node.layer.vertical_sizing)
                 .unwrap_or(0),
         )

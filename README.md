@@ -73,7 +73,7 @@ This config downloads the release binary for your platform on first start, cache
       "command": "sh",
       "args": [
         "-c",
-        "v=v2.1.6; b=${XDG_CACHE_HOME:-$HOME/.cache}/sketch-mcp-server/$v/sketch-mcp-server; [ -x $b ] || { t=$(uname -m | sed s/arm64/aarch64/)-$(uname -s | sed -e s/Darwin/apple-darwin/ -e s/Linux/unknown-linux-musl/); mkdir -p ${b%/*} && curl -fsSL -o $b.part https://github.com/SpiZeak/sketch-mcp-server/releases/download/$v/sketch-mcp-server-$t && chmod +x $b.part && mv $b.part $b; } && exec $b"
+        "v=v2.2.0; b=${XDG_CACHE_HOME:-$HOME/.cache}/sketch-mcp-server/$v/sketch-mcp-server; [ -x $b ] || { t=$(uname -m | sed s/arm64/aarch64/)-$(uname -s | sed -e s/Darwin/apple-darwin/ -e s/Linux/unknown-linux-musl/); mkdir -p ${b%/*} && curl -fsSL -o $b.part https://github.com/SpiZeak/sketch-mcp-server/releases/download/$v/sketch-mcp-server-$t && chmod +x $b.part && mv $b.part $b; } && exec $b"
       ]
     }
   }
@@ -125,7 +125,7 @@ Once the server is added, ask in plain language and the AI picks the tools:
 | `listNodes` / `listNodesByPage` | Filter by type (a Sketch class, or a kind such as `frame` or `graphic`) and name, paginated, with the true `total` |
 | `findNodesByName` | Case-insensitive substring search (or `exact`), with each match's layer path; paginated |
 | `findNodesByText` | Text layers by the text they show, also inside instances after overrides (a button label), with the instance a hit is in; paginated |
-| `getNodeInfo` / `getMultipleNodeInfo` | Full details: frame, opacity, fills (including gradients), borders, shadows, blur, text runs and fonts (the family, plus the stored `fontName`), corner radii, symbol data, children; kind, stack layout, sizing, clipping, shared style, variant and colour variable names; layout grids, export presets, alpha masks, and prototype links, start screens, fixed layers and preview sizes |
+| `getNodeInfo` / `getMultipleNodeInfo` | Full details: frame, opacity, fills (including gradients), borders, shadows, blur types (Gaussian, motion angle, background saturation), blend mode, line markers, image colour controls, text runs and fonts (the family, plus the stored `fontName`) with vertical alignment, corner radii, symbol data, children; kind, stack layout, sizing, pins and relative sizing, clipping, shared style, variant and colour variable names; layout grids, export presets, alpha masks, and prototype links, overlay and scrolling fields, start screens, fixed layers and preview sizes. For a layer inside a symbol instance use the compound ID `<instanceId>/<layerId>` to see it with that instance's overrides and computed size |
 | `getNodePosition` | Position relative to the parent and on the page |
 | `getSymbolMasters` / `getSymbolInstances` | Paginated; library symbols are included with their variant properties, and instances can be filtered by `symbolID` |
 | `getSymbolMasterBySymbolID` | A master, local or from a library |
@@ -134,7 +134,7 @@ Once the server is added, ask in plain language and the AI picks the tools:
 | `getNodeCss` | CSS for a node and its descendants in reading order: stacks as flexbox, sizing, fills, borders, radii, shadows, text, colour variables as `var(--name)`; `expandInstances` includes the layers inside components |
 | `getComponentSpec` | A variant set's properties and values, the CSS all variants share, and per variant only what differs; a symbol outside any variant set gives a `standalone` spec |
 | `renderNodeAsBase64` | PNG image (default) or SVG of any frame, artboard, group, symbol, layer, or a whole page; `region` shows part of a tall screen at full size, and `currentColor` gives SVG icons whose colour CSS sets |
-| `exportAssets` | Writes the images to a folder exactly as stored (bitmaps, image fills and overrides, deduplicated, at their original size and format) and renders layers with export presets as PNG or SVG; keeps existing files unless `overwrite` is set |
+| `exportAssets` | Writes the images to a folder exactly as stored (bitmaps, image fills and overrides, deduplicated, at their original size and format) and renders layers with export presets as PNG, SVG, JPG or WebP; honours `shouldTrim`, `includedLayerIds` and absolute preset sizes, skips PDF/TIFF/EPS with a reason, and keeps existing files unless `overwrite` is set |
 
 Children are listed in Sketch's layer-list order: the topmost layer first, which is also the
 order of a stack's items and of reading.
@@ -198,16 +198,21 @@ Start broad and narrow down, rather than dumping the whole document:
 
 PNGs are rendered with [resvg](https://github.com/linebender/resvg). The renderer handles:
 - layer frames, rotation, flips and opacity
-- Sketch bezier paths, per-corner radii and combined shapes (intersections and rotated parts
-  are approximated)
-- solid, linear and radial fills, plus image fills
+- Sketch bezier paths, per-corner radii and combined shapes (boolean operations and rotated
+  parts drawn through SVG masks)
+- solid, linear, radial and angular fills (angular gradients as a clipped fan of wedges),
+  plus image fills
 - inside, centre and outside borders, with dashes
-- drop shadows and gaussian blur, and masks by outline or by alpha (gradient fades)
+- drop and inner shadows, Gaussian, motion (directional) and approximate background blur,
+  and masks by outline or by alpha (gradient fades); mask layers themselves are not painted
 - embedded bitmaps in PNG, JPEG, GIF or WebP
-- styled text runs, with wrapping for fixed-width text, including CJK
+- styled text runs, with wrapping for fixed-width text, including CJK, and text on a path
+  (`textPath`)
 - symbol instances, with text, image and nested-symbol overrides, instance `scale`, and resizing constraints
 - Sketch 2025+ frames (fills, borders, corner radii, smooth corners, per-side borders, clipping), tints on graphics and instances, and stack layout inside instances (wrapping stacks included), laid out again for their size and overrides
-- overrides of visibility, tint, text colour and alignment, and fill and border colours
+- overrides of visibility, tint, text colour and alignment, fill and border colours, shared
+  layer and text styles, and per-colour overrides; instance children follow Sketch 2025 pins
+  and relative sizing, including vertical text alignment
 
 `renderNodeAsBase64` returns a PNG image by default, at most 1568 px on the long edge
 (`maxSize`); `scale` raises the pixel density. SVG renders of artboards, frames and symbol
@@ -225,9 +230,11 @@ wrapping and stack layout account for kerning and ligatures. For PNG output, ima
 below their own size are resampled once per render to the pixels they cover, so pages that
 repeat large photos as thumbnails render several times faster and without aliasing.
 
-The renderer does not yet handle text on paths (drawn as ordinary text), angular gradients
-(drawn as linear), background and motion blur, inner shadows, or images in other formats. A
-render's metadata lists each of these, and the approximated shapes above, as `warnings`.
+Smooth corners use a cubic approximation, motion blur is directional only on the axes a
+Gaussian follows, and background blur copies and blurs what is already drawn underneath the
+layer rather than sampling a live backdrop. A render's metadata reports what cannot be drawn
+or is approximated as `warnings`, such as images in formats the renderer cannot decode
+(only PNG, JPEG, GIF and WebP are supported).
 
 ## Sketch 2025 and newer
 

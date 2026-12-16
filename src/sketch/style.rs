@@ -108,6 +108,44 @@ pub struct ContextSettings {
     pub blend_mode: i64,
 }
 
+/// CSS/SVG name of a Sketch blend mode (`style.contextSettings.blendMode`).
+pub fn blend_mode_name(mode: i64) -> &'static str {
+    match mode {
+        1 => "darken",
+        2 => "multiply",
+        3 => "color-burn",
+        4 => "lighten",
+        5 => "screen",
+        6 => "color-dodge",
+        7 => "overlay",
+        8 => "soft-light",
+        9 => "hard-light",
+        10 => "difference",
+        11 => "exclusion",
+        12 => "hue",
+        13 => "saturation",
+        14 => "color",
+        15 => "luminosity",
+        16 => "plus-darker",
+        17 => "plus-lighter",
+        _ => "normal",
+    }
+}
+
+/// Name of a Sketch line marker (`startMarkerType`/`endMarkerType`).
+pub fn marker_name(kind: i64) -> &'static str {
+    match kind {
+        1 => "openArrow",
+        2 => "filledArrow",
+        3 => "line",
+        4 => "openCircle",
+        5 => "filledCircle",
+        6 => "openSquare",
+        7 => "filledSquare",
+        _ => "none",
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct GradientStop {
@@ -304,6 +342,49 @@ pub struct Blur {
     #[serde(rename = "type")]
     pub blur_type: i64,
     pub radius: Option<f64>,
+    /// For motion blur, the angle in degrees (0 is horizontal).
+    pub motion_angle: Option<f64>,
+    /// For zoom blur, the centre it radiates from.
+    pub center: Option<String>,
+    /// For background blur, how much to saturate the blurred backdrop.
+    pub saturation: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ColorControls {
+    pub is_enabled: bool,
+    /// Added to each channel (-1..1; 0 leaves the image unchanged).
+    pub brightness: f64,
+    /// Multiplier around mid-grey (1 leaves the image unchanged).
+    pub contrast: f64,
+    /// Hue rotation in degrees (0 leaves the image unchanged).
+    pub hue: f64,
+    /// Multiplier (1 leaves the image unchanged, 0 is greyscale).
+    pub saturation: f64,
+}
+
+impl Default for ColorControls {
+    fn default() -> Self {
+        Self {
+            is_enabled: false,
+            brightness: 0.0,
+            contrast: 1.0,
+            hue: 0.0,
+            saturation: 1.0,
+        }
+    }
+}
+
+impl ColorControls {
+    /// Whether the controls are on and change the image.
+    pub fn is_active(&self) -> bool {
+        self.is_enabled
+            && ((self.brightness - 0.0).abs() > 1e-9
+                || (self.contrast - 1.0).abs() > 1e-9
+                || (self.saturation - 1.0).abs() > 1e-9
+                || self.hue.abs() > 1e-9)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -318,6 +399,8 @@ pub struct BorderOptions {
 #[serde(default, rename_all = "camelCase")]
 pub struct TextStyle {
     pub encoded_attributes: Option<TextAttributes>,
+    /// 0 top, 1 middle, 2 bottom.
+    pub vertical_alignment: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -332,6 +415,10 @@ pub struct Style {
     pub blurs: Vec<Blur>,
     pub context_settings: Option<ContextSettings>,
     pub border_options: Option<BorderOptions>,
+    pub color_controls: Option<ColorControls>,
+    pub start_marker_type: i64,
+    pub end_marker_type: i64,
+    pub miter_limit: Option<f64>,
     pub text_style: Option<TextStyle>,
     pub winding_rule: i64,
     /// Corner radii of a frame or symbol master (Sketch 2025+): `{"radii": [tl, tr, br, bl]}`.
@@ -378,6 +465,10 @@ impl Style {
 
     pub fn opacity(&self) -> f64 {
         self.context_settings.as_ref().and_then(|c| c.opacity).unwrap_or(1.0)
+    }
+
+    pub fn blend_mode(&self) -> i64 {
+        self.context_settings.as_ref().map_or(0, |c| c.blend_mode)
     }
 
     pub fn enabled_fills(&self) -> impl Iterator<Item = &Fill> {
@@ -434,6 +525,15 @@ impl Style {
                 "isEnabled": blur.is_enabled,
             },
         });
+        if let Some(angle) = blur.motion_angle {
+            out["blur"]["motionAngle"] = json!(angle);
+        }
+        if let Some(center) = blur.center.as_deref() {
+            out["blur"]["center"] = json!(center);
+        }
+        if let Some(saturation) = blur.saturation {
+            out["blur"]["saturation"] = json!(saturation);
+        }
         if let Some(dash) = self
             .border_options
             .as_ref()
@@ -445,6 +545,24 @@ impl Style {
         if let Some(radii) = self.corner_radii() {
             out["cornerRadii"] = json!(radii);
         }
+        if self.start_marker_type != 0 {
+            out["startMarker"] = json!(marker_name(self.start_marker_type));
+        }
+        if self.end_marker_type != 0 {
+            out["endMarker"] = json!(marker_name(self.end_marker_type));
+        }
+        if let Some(limit) = self.miter_limit.filter(|v| v.is_finite() && *v > 0.0) {
+            out["miterLimit"] = json!(limit);
+        }
+        if let Some(cc) = self.color_controls.as_ref().filter(|c| c.is_enabled) {
+            out["colorControls"] = json!({
+                "hue": cc.hue,
+                "saturation": cc.saturation,
+                "brightness": cc.brightness,
+                "contrast": cc.contrast,
+            });
+        }
+        out["blendMode"] = json!(blend_mode_name(self.blend_mode()));
         out
     }
 }
@@ -502,6 +620,8 @@ pub struct TextAttributes {
     pub text_transform: Option<i64>,
     pub underline_style: Option<i64>,
     pub strikethrough_style: Option<i64>,
+    /// 0 top, 1 middle, 2 bottom.
+    pub text_style_vertical_alignment_key: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -546,6 +666,8 @@ pub struct TextInfo {
     pub content: String,
     pub runs: Vec<TextRun>,
     pub alignment: i64,
+    /// 0 top, 1 middle, 2 bottom.
+    pub vertical_alignment: i64,
     pub line_height: Option<f64>,
     pub text_transform: i64,
     pub underline: bool,
@@ -578,6 +700,7 @@ impl TextInfo {
         let content = attributed.string;
         let mut runs = Vec::new();
         let mut alignment = None;
+        let mut vertical_alignment = None;
         let mut line_height = None;
         let mut transform = None;
         let mut underline = false;
@@ -607,6 +730,9 @@ impl TextInfo {
             });
             let para = attrs.paragraph_style.as_ref().or(fallback.paragraph_style.as_ref());
             alignment = alignment.or(para.and_then(|p| p.alignment));
+            vertical_alignment = vertical_alignment.or(attrs
+                .text_style_vertical_alignment_key
+                .or(fallback.text_style_vertical_alignment_key));
             line_height = line_height.or(para.and_then(|p| p.maximum_line_height.or(p.minimum_line_height)));
             transform = transform.or(attrs.text_transform.or(fallback.text_transform));
             underline |= attrs.underline_style.or(fallback.underline_style).unwrap_or(0) != 0;
@@ -616,6 +742,9 @@ impl TextInfo {
             content,
             runs,
             alignment: alignment.unwrap_or(0),
+            vertical_alignment: vertical_alignment
+                .or_else(|| style.text_style.as_ref().and_then(|t| t.vertical_alignment))
+                .unwrap_or(0),
             line_height: line_height.filter(|h| *h > 0.0),
             text_transform: transform.unwrap_or(0),
             underline,
@@ -637,6 +766,14 @@ impl TextInfo {
         }
     }
 
+    pub fn vertical_alignment_name(&self) -> &'static str {
+        match self.vertical_alignment {
+            1 => "center",
+            2 => "bottom",
+            _ => "top",
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         let primary = self.primary();
         let mut out = json!({
@@ -646,6 +783,7 @@ impl TextInfo {
             "fontWeight": primary.map_or(400, TextRun::font_weight),
             "color": primary.map_or_else(|| "#000000".to_string(), |r| r.color.hex()),
             "alignment": self.alignment_name(),
+            "verticalAlignment": self.vertical_alignment_name(),
         });
         if let Some(h) = self.line_height {
             out["lineHeight"] = json!(h);

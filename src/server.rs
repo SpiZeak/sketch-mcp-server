@@ -298,7 +298,7 @@ pub(crate) struct ExportAssetsParams {
     /// Only assets below this node, including the symbols its instances show. Default: every page.
     #[serde(default)]
     pub node_id: Option<String>,
-    /// "images" (the original images, as stored), "presets" (layers with Sketch export presets, rendered as PNG or SVG) or "all" (default).
+    /// "images" (the original images, as stored), "presets" (layers with Sketch export presets, rendered as PNG, SVG, JPG or WebP) or "all" (default).
     #[serde(default)]
     pub kind: Option<ExportKind>,
     /// Replace files that already exist (default false: they are skipped and listed).
@@ -695,17 +695,16 @@ impl SketchServer {
 
     #[tool(
         name = "getNodeInfo",
-        description = "Get full details of one node: position, size, opacity, fills, borders, shadows, text content and fonts, corner radii, symbol data and child IDs. For Sketch 2025+ files also its kind (frame, graphic, group), stack layout (direction, gap, padding, alignment), sizing (fixed/fit/fill), clipping, shared style, variant properties, and colour variable names on colours.",
+        description = "Get full details of one node: position, size, opacity, fills, borders, shadows, text content and fonts, corner radii, symbol data and child IDs. For Sketch 2025+ files also its kind (frame, graphic, group), stack layout (direction, gap, padding, alignment), sizing (fixed/fit/fill), clipping, shared style, variant properties, and colour variable names on colours. To ask about a layer inside a symbol instance as that instance shows it, use the compound id `<instanceId>/<layerId>`: text, visibility, colours and size then reflect the instance's overrides.",
         annotations(read_only_hint = true)
     )]
     async fn get_node_info(&self, Parameters(p): Parameters<NodeIdParams>) -> ToolResult {
-        self.query(move |doc| Ok(analysis::node_info(doc, analysis::resolve(doc, &p.node_id)?)))
-            .await
+        self.query(move |doc| analysis::node_info_by_id(doc, &p.node_id)).await
     }
 
     #[tool(
         name = "getMultipleNodeInfo",
-        description = "Get full details for up to 100 nodes in one call. Unknown IDs are listed in `notFound`.",
+        description = "Get full details for up to 100 nodes in one call. Compound IDs `<instanceId>/<layerId>` show layers inside instances with their overrides. Unknown IDs are listed in `notFound`.",
         annotations(read_only_hint = true)
     )]
     async fn get_multiple_node_info(&self, Parameters(p): Parameters<MultipleNodeParams>) -> ToolResult {
@@ -829,7 +828,7 @@ impl SketchServer {
 
     #[tool(
         name = "exportAssets",
-        description = "Write the document's assets to a folder for building from the design: every image exactly as stored (bitmap layers, image fills and image overrides, deduplicated, in their original format and size), and layers with Sketch export presets rendered as PNG or SVG at the preset's scale. Returns each file with the layers that use it. Existing files are kept unless overwrite is set. Not available when the server runs over HTTP.",
+        description = "Write the document's assets to a folder for building from the design: every image exactly as stored (bitmap layers, image fills and image overrides, deduplicated, in their original format and size), and layers with Sketch export presets rendered as PNG, SVG, JPG or WebP at the preset's scale, honouring shouldTrim, includedLayerIds and absolute sizes; PDF, TIFF and EPS presets are skipped with a reason. Returns each file with the layers that use it. Existing files are kept unless overwrite is set. Not available when the server runs over HTTP.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -889,6 +888,7 @@ impl SketchServer {
             let extras = render::RenderExtras {
                 region,
                 current_color: p.current_color.unwrap_or(false),
+                ..Default::default()
             };
             let rendered = render::render_with(&doc, idx, &opts, &extras)?;
             let node = doc.node(idx);

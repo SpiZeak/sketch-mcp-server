@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use crate::sketch::raw::Frame;
+use crate::sketch::raw::{Frame, Layer, parse_point};
 use crate::sketch::style::CurvePoint;
 
 /// Formats a coordinate compactly (at most 3 decimals, no trailing zeros).
@@ -224,6 +224,87 @@ pub(super) fn constrain(child: Frame, constraint: Option<i64>, old: (f64, f64), 
     Frame { x, y, width, height }
 }
 
+const PIN_MIN: i64 = 1;
+const PIN_MAX: i64 = 4;
+const SIZING_RELATIVE: i64 = 3;
+
+/// One axis of the Sketch 2025+ sizing and pinning model.
+///
+/// Fixed and fit layers keep their size, pinned to both edges they stretch, pinned to one
+/// edge they keep that margin, and unpinned layers stay centred proportionally. Relative
+/// layers scale by `percentageSize` (or their old share of the parent) and follow their pins.
+fn pinned_axis(pos: f64, size: f64, old: f64, new: f64, pins: i64, sizing: i64, percentage: Option<f64>) -> (f64, f64) {
+    let ratio = if old > 0.0 { new / old } else { 1.0 };
+    let end_margin = old - pos - size;
+    let start_pinned = pins & PIN_MIN != 0;
+    let end_pinned = pins & PIN_MAX != 0;
+    if sizing == SIZING_RELATIVE {
+        let new_size = percentage
+            .filter(|p| p.is_finite() && *p > 0.0)
+            .map(|p| p * new)
+            .unwrap_or(size * ratio)
+            .max(0.0);
+        let new_pos = if start_pinned && end_pinned {
+            // Both edges cannot stay fixed while the size is relative; keep the centre.
+            (pos + size / 2.0) * ratio - new_size / 2.0
+        } else if start_pinned {
+            pos
+        } else if end_pinned {
+            new - end_margin - new_size
+        } else {
+            pos * ratio
+        };
+        return (new_pos, new_size);
+    }
+    if start_pinned && end_pinned {
+        (pos, (size + new - old).max(0.0))
+    } else if start_pinned {
+        (pos, size)
+    } else if end_pinned {
+        (new - end_margin - size, size)
+    } else {
+        ((pos + size / 2.0) * ratio - size / 2.0, size)
+    }
+}
+
+/// New frame of a child when its parent is resized from `old` to `new`, using Sketch 2025+
+/// pins and sizing when the layer has them and the older `resizingConstraint` bits otherwise.
+pub(super) fn constrain_layer(child: Frame, layer: &Layer, old: (f64, f64), new: (f64, f64)) -> Frame {
+    if (old.0 - new.0).abs() < 1e-6 && (old.1 - new.1).abs() < 1e-6 {
+        return child;
+    }
+    if layer.horizontal_pins.is_none() && layer.vertical_pins.is_none() {
+        return constrain(child, layer.resizing_constraint, old, new);
+    }
+    let legacy = constrain(child, layer.resizing_constraint, old, new);
+    let percentage = layer.percentage_size.as_deref().and_then(parse_point);
+    let (x, width) = match layer.horizontal_pins {
+        Some(pins) => pinned_axis(
+            child.x,
+            child.width,
+            old.0,
+            new.0,
+            pins,
+            layer.horizontal_sizing.unwrap_or(0),
+            percentage.map(|p| p.0),
+        ),
+        None => (legacy.x, legacy.width),
+    };
+    let (y, height) = match layer.vertical_pins {
+        Some(pins) => pinned_axis(
+            child.y,
+            child.height,
+            old.1,
+            new.1,
+            pins,
+            layer.vertical_sizing.unwrap_or(0),
+            percentage.map(|p| p.1),
+        ),
+        None => (legacy.y, legacy.height),
+    };
+    Frame { x, y, width, height }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +407,48 @@ mod tests {
         // Pinned right with fixed width.
         let f = constrain(child, Some(63 & !FIX_RIGHT & !FIX_WIDTH), (100.0, 40.0), (150.0, 40.0));
         assert_eq!((f.x, f.width), (60.0, 80.0));
+    }
+
+    #[test]
+    fn pins_and_sizing_place_children_of_a_resized_frame() {
+        let layer = |pins: &str, sizing: i64, percentage: Option<&str>| {
+            let json = serde_json::json!({
+                "horizontalPins": 1, "verticalPins": 1, "horizontalSizing": 0, "verticalSizing": 0,
+            });
+            let mut layer: Layer = serde_json::from_value(json).unwrap();
+            layer.horizontal_pins = Some(pins.parse().unwrap());
+            layer.vertical_pins = Some(pins.parse().unwrap());
+            layer.horizontal_sizing = Some(sizing);
+            layer.vertical_sizing = Some(sizing);
+            layer.percentage_size = percentage.map(str::to_string);
+            layer
+        };
+        let child = Frame {
+            x: 10.0,
+            y: 10.0,
+            width: 80.0,
+            height: 20.0,
+        };
+        // Left/top pinned: stays put, keeps its size.
+        let f = constrain_layer(child, &layer("1", 0, None), (100.0, 40.0), (200.0, 80.0));
+        assert_eq!((f.x, f.y, f.width, f.height), (10.0, 10.0, 80.0, 20.0));
+        // Right/bottom pinned: keeps the margin to the far edge.
+        let f = constrain_layer(child, &layer("4", 0, None), (100.0, 40.0), (200.0, 80.0));
+        assert_eq!((f.x, f.y, f.width, f.height), (110.0, 50.0, 80.0, 20.0));
+        // Both edges pinned: stretches.
+        let f = constrain_layer(child, &layer("5", 0, None), (100.0, 40.0), (200.0, 80.0));
+        assert_eq!((f.x, f.y, f.width, f.height), (10.0, 10.0, 180.0, 60.0));
+        // Unpinned: stays centred proportionally.
+        let f = constrain_layer(child, &layer("0", 0, None), (100.0, 40.0), (200.0, 80.0));
+        assert_eq!((f.x, f.width), (60.0, 80.0));
+        // Relative size, unpinned: size and position scale with the parent.
+        let f = constrain_layer(child, &layer("0", 3, None), (100.0, 40.0), (200.0, 80.0));
+        assert_eq!((f.x, f.y, f.width, f.height), (20.0, 20.0, 160.0, 40.0));
+        // Relative with an explicit percentage size.
+        let f = constrain_layer(child, &layer("1", 3, Some("{0.25, 0.5}")), (100.0, 40.0), (200.0, 80.0));
+        assert_eq!((f.x, f.y, f.width, f.height), (10.0, 10.0, 50.0, 40.0));
+        // Relative pinned right keeps the right margin.
+        let f = constrain_layer(child, &layer("4", 3, Some("{0.25, 0.5}")), (100.0, 40.0), (200.0, 80.0));
+        assert_eq!((f.x, f.y), (140.0, 30.0));
     }
 }

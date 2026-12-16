@@ -8,7 +8,7 @@ mod paint;
 mod symbols;
 mod text;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ use crate::analysis;
 use crate::sketch::document::{Document, NodeIdx, is_shape};
 use crate::sketch::loader::AssetReader;
 use crate::sketch::raw::{Frame, ImageRef, Layer};
-use crate::sketch::style::{self, Color, Style};
+use crate::sketch::style::{self, Style};
 use fonts::{FontFace, FontSet};
 use geometry::n;
 use paint::solid_rect;
@@ -48,6 +48,8 @@ pub struct Png {
 }
 
 pub struct Rendered {
+    pub x: f64,
+    pub y: f64,
     pub width: f64,
     pub height: f64,
     pub svg: String,
@@ -61,7 +63,7 @@ const MAX_EMITTED_LAYERS: usize = 200_000;
 const MAX_PIXELS: u64 = 64_000_000;
 
 /// Options beyond [`RenderOptions`] that most renders leave at their defaults.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RenderExtras {
     /// Only this part of the node: a rectangle measured from the top-left of what [`render`]
     /// would show, cut to it. A tall screen can so be seen in full-size slices.
@@ -69,6 +71,53 @@ pub struct RenderExtras {
     /// SVG only: tints become `currentColor` fills and strokes instead of a filter, so CSS
     /// `color` sets an icon's colour.
     pub current_color: bool,
+    /// Leave the background transparent instead of filling the PNG with white.
+    pub transparent: bool,
+    /// Only draw these layers (and the layers inside them, plus their ancestors).
+    pub only_layers: Option<Vec<String>>,
+}
+
+/// Recomputes layer frames the way an instance is drawn, for the analysis tools.
+pub(crate) struct LayoutEngine<'a> {
+    ctx: Ctx<'a>,
+}
+
+impl<'a> LayoutEngine<'a> {
+    pub(crate) fn new(doc: &'a Document) -> Self {
+        Self {
+            ctx: Ctx {
+                doc,
+                embed_images: false,
+                current_color: false,
+                raster_scale: None,
+                resampled: HashMap::new(),
+                defs: String::new(),
+                next_id: 0,
+                assets: None,
+                assets_failed: false,
+                fonts: None,
+                measure_fonts: None,
+                text_widths: HashMap::new(),
+                font_cache: HashMap::new(),
+                warnings: BTreeSet::new(),
+                symbol_depth: 0,
+                active_masters: Vec::new(),
+                emitted: 0,
+                only_layers: None,
+            },
+        }
+    }
+
+    /// Frames of `parent`'s children when an instance lays it out from `old` to `new` size.
+    pub(crate) fn child_frames(
+        &mut self,
+        parent: NodeIdx,
+        old: (f64, f64),
+        new: (f64, f64),
+        ov: &Overrides,
+    ) -> Vec<Frame> {
+        self.ctx.child_frames(parent, old, new, ov, true)
+    }
 }
 
 pub fn render(doc: &Document, idx: NodeIdx, opts: &RenderOptions) -> Result<Rendered, String> {
@@ -83,10 +132,33 @@ pub fn render_with(
 ) -> Result<Rendered, String> {
     let region = extras.region;
     let node = doc.node(idx);
-    let (view, body_frame) = if doc.is_page(idx) {
-        let bbox = page_bounds(doc, idx).ok_or("This page has no visible layers to render")?;
+    // A slice is a rectangle over its parent: exporting it renders the parent's content
+    // under the slice's frame, with the slice's own background behind it.
+    let (target, slice_frame, background) = if node.class() == "slice" {
+        let parent = node
+            .parent
+            .ok_or_else(|| format!("Slice {} has no parent to render", node.id_str().unwrap_or("")))?;
+        (parent, Some(node.frame()), analysis::background_color(doc, idx))
+    } else {
+        (idx, None, None)
+    };
+    let target_node = doc.node(target);
+    let (view, body_frame) = if let Some(sf) = slice_frame {
+        // A slice frame is always in the parent's coordinates, which are the render's own.
+        let f = target_node.frame();
+        (
+            sf,
+            Frame {
+                x: 0.0,
+                y: 0.0,
+                width: f.width,
+                height: f.height,
+            },
+        )
+    } else if doc.is_page(target) {
+        let bbox = page_bounds(doc, target).ok_or("This page has no visible layers to render")?;
         // The page keeps its own size so its children are not re-laid-out.
-        let f = node.frame();
+        let f = target_node.frame();
         (
             bbox,
             Frame {
@@ -97,7 +169,7 @@ pub fn render_with(
             },
         )
     } else {
-        let f = node.frame();
+        let f = target_node.frame();
         let local = Frame {
             x: 0.0,
             y: 0.0,
@@ -109,7 +181,7 @@ pub fn render_with(
     if view.width <= 0.0 || view.height <= 0.0 {
         return Err(format!(
             "{} has zero size and cannot be rendered",
-            node.id_str().unwrap_or("This node")
+            doc.node(idx).id_str().unwrap_or("This node")
         ));
     }
     let view = match region {
@@ -154,9 +226,29 @@ pub fn render_with(
         symbol_depth: 0,
         active_masters: Vec::new(),
         emitted: 0,
+        only_layers: extras.only_layers.as_ref().and_then(|ids| {
+            let mut set = HashSet::new();
+            for id in ids {
+                let Some(i) = doc.find(id) else { continue };
+                set.insert(id.clone());
+                for d in doc.descendants(i) {
+                    if let Some(di) = doc.node(d).id_str() {
+                        set.insert(di.to_string());
+                    }
+                }
+                let mut cur = doc.node(i).parent;
+                while let Some(p) = cur {
+                    if let Some(pi) = doc.node(p).id_str() {
+                        set.insert(pi.to_string());
+                    }
+                    cur = doc.node(p).parent;
+                }
+            }
+            (!set.is_empty()).then_some(set)
+        }),
     };
     let mut body = String::new();
-    ctx.emit(idx, body_frame, &Overrides::default(), true, &mut body);
+    ctx.emit(target, body_frame, &Overrides::default(), true, &mut body);
 
     let mut svg = String::with_capacity(body.len() + ctx.defs.len() + 256);
     let _ = write!(
@@ -172,14 +264,34 @@ pub fn render_with(
     if !ctx.defs.is_empty() {
         let _ = write!(svg, "<defs>{}</defs>", ctx.defs);
     }
+    if let Some(bg) = background {
+        svg.push_str(&solid_rect(
+            Frame {
+                x: view.x,
+                y: view.y,
+                width: view.width,
+                height: view.height,
+            },
+            &bg,
+        ));
+    }
     svg.push_str(&body);
     svg.push_str("</svg>");
 
     let png = match fonts {
-        Some(fonts) => Some(rasterize(&svg, view.width, view.height, opts, fonts)?),
+        Some(fonts) => Some(rasterize(
+            &svg,
+            view.width,
+            view.height,
+            opts,
+            fonts,
+            extras.transparent,
+        )?),
         None => None,
     };
     Ok(Rendered {
+        x: view.x,
+        y: view.y,
         width: view.width,
         height: view.height,
         svg,
@@ -224,7 +336,14 @@ fn raster_scale(w: f64, h: f64, opts: &RenderOptions) -> f64 {
     scale
 }
 
-fn rasterize(svg: &str, w: f64, h: f64, opts: &RenderOptions, fonts: Arc<FontSet>) -> Result<Png, String> {
+fn rasterize(
+    svg: &str,
+    w: f64,
+    h: f64,
+    opts: &RenderOptions,
+    fonts: Arc<FontSet>,
+    transparent: bool,
+) -> Result<Png, String> {
     let scale = raster_scale(w, h, opts);
     let pw = ((w * scale).round() as u32).max(1);
     let ph = ((h * scale).round() as u32).max(1);
@@ -246,7 +365,9 @@ fn rasterize(svg: &str, w: f64, h: f64, opts: &RenderOptions, fonts: Arc<FontSet
         .map_err(|e| format!("Failed to build SVG for rasterising: {e}"))?;
     let mut pixmap = tiny_skia::Pixmap::new(pw, ph).ok_or("Failed to allocate image")?;
     // Opaque base: some image pipelines composite transparency onto black, hiding dark layers.
-    pixmap.fill(tiny_skia::Color::WHITE);
+    if !transparent {
+        pixmap.fill(tiny_skia::Color::WHITE);
+    }
     let size = tree.size();
     let transform = tiny_skia::Transform::from_scale(pw as f32 / size.width(), ph as f32 / size.height());
     resvg::render(&tree, transform, &mut pixmap.as_mut());
@@ -307,31 +428,6 @@ fn is_frame(layer: &Layer, class: &str) -> bool {
     }
 }
 
-/// Applies `color:fill-N` and `color:border-N` overrides to a layer's style.
-fn apply_color_overrides(style: &mut Style, id: &str, ov: &Overrides) {
-    for (prop, value) in ov.of_layer(id) {
-        let Some((kind, index)) = prop.strip_prefix("color:").and_then(|p| p.split_once('-')) else {
-            continue;
-        };
-        let (Ok(i), Ok(color)) = (index.parse::<usize>(), serde_json::from_value::<Color>(value.clone())) else {
-            continue;
-        };
-        match kind {
-            "fill" => {
-                if let Some(f) = style.fills.get_mut(i) {
-                    f.color = Some(color);
-                }
-            }
-            "border" => {
-                if let Some(b) = style.borders.get_mut(i) {
-                    b.color = Some(color);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 fn transform_attr(frame: Frame, layer: &Layer) -> String {
     let mut t = String::new();
     if frame.x != 0.0 || frame.y != 0.0 {
@@ -379,6 +475,7 @@ struct Ctx<'a> {
     /// Masters currently being expanded, to detect symbols that contain themselves.
     active_masters: Vec<NodeIdx>,
     emitted: usize,
+    only_layers: Option<HashSet<String>>,
 }
 
 impl Ctx<'_> {
@@ -476,10 +573,13 @@ impl Ctx<'_> {
         if (!root && !self.is_visible(idx, ov)) || matches!(class, "slice" | "MSImmutableHotspotLayer") {
             return;
         }
-        let mut style = analysis::node_style(doc, idx);
-        if let Some(id) = node.id_str() {
-            apply_color_overrides(&mut style, id, ov);
+        if !root
+            && let Some(filter) = &self.only_layers
+            && !node.id_str().is_some_and(|id| filter.contains(id))
+        {
+            return;
         }
+        let style = ov.style_for(doc, idx);
         let mut attrs = String::new();
         if !root {
             let t = transform_attr(frame, layer);
@@ -490,6 +590,14 @@ impl Ctx<'_> {
         let opacity = style.opacity();
         if opacity < 1.0 {
             let _ = write!(attrs, r#" opacity="{}""#, n(opacity.max(0.0)));
+        }
+        let blend = style.blend_mode();
+        if blend != 0 {
+            let name = style::blend_mode_name(blend);
+            let _ = write!(attrs, r#" style="mix-blend-mode:{name}""#);
+            if blend == 16 {
+                self.warn("Plus darker blend mode is not supported when rasterising; drawn as normal");
+            }
         }
         if let Some(filter) = self.effects(&style, frame) {
             let _ = write!(attrs, r#" filter="url(#{filter})""#);
@@ -508,11 +616,14 @@ impl Ctx<'_> {
             "artboard" | "symbolMaster" => {
                 // No background colour means a transparent one, as in Sketch's own export.
                 // PNGs still get an opaque white base in `rasterize`.
+                let mut base = String::new();
                 if let Some(bg) = analysis::background_color(doc, idx) {
-                    body.push_str(&solid_rect(local, &bg));
+                    let rect = solid_rect(local, &bg);
+                    body.push_str(&rect);
+                    base.push_str(&rect);
                 }
                 let mut kids = String::new();
-                self.emit_children(idx, (original.width, original.height), (w, h), ov, &mut kids);
+                self.emit_children(idx, (original.width, original.height), (w, h), ov, &base, &mut kids);
                 let own = if is_frame(layer, class) {
                     &style
                 } else {
@@ -522,13 +633,22 @@ impl Ctx<'_> {
             }
             _ if is_frame(layer, class) => {
                 let mut kids = String::new();
-                self.emit_children(idx, (original.width, original.height), (w, h), ov, &mut kids);
+                let base = if self.children_have_background_blur(idx, ov) {
+                    self.frame_fills(&style, local)
+                } else {
+                    String::new()
+                };
+                self.emit_children(idx, (original.width, original.height), (w, h), ov, &base, &mut kids);
                 self.emit_frame(&style, local, &kids, analysis::clips_content(layer, class), &mut body);
             }
             "shapeGroup" => {
-                let (d, rule) = self.compound_path(idx, local);
-                if !d.is_empty() {
-                    self.paint(&d, rule, &style, local, true, &mut body);
+                if self.shape_group_uses_mask(idx) {
+                    self.emit_shape_group_mask(idx, local, &style, &mut body);
+                } else {
+                    let (d, rule) = self.compound_path(idx, local);
+                    if !d.is_empty() {
+                        self.paint(&d, rule, &style, local, true, &mut body);
+                    }
                 }
             }
             c if is_shape(c) => {
@@ -539,7 +659,7 @@ impl Ctx<'_> {
             "text" => self.emit_text(idx, local, &style, ov, &mut body),
             "bitmap" => self.emit_bitmap(idx, local, ov, &mut body),
             "symbolInstance" => self.emit_instance(idx, local, ov, &mut body),
-            _ => self.emit_children(idx, (original.width, original.height), (w, h), ov, &mut body),
+            _ => self.emit_children(idx, (original.width, original.height), (w, h), ov, "", &mut body),
         }
         if body.is_empty() {
             return;
@@ -564,16 +684,17 @@ impl Ctx<'_> {
 
     /// Children of `parent`, re-laid-out from `old` to `new` parent size, with clipping masks
     /// applied to the siblings above each mask layer.
-    fn emit_children(&mut self, parent: NodeIdx, old: (f64, f64), new: (f64, f64), ov: &Overrides, out: &mut String) {
+    fn emit_children(
+        &mut self,
+        parent: NodeIdx,
+        old: (f64, f64),
+        new: (f64, f64),
+        ov: &Overrides,
+        backdrop_base: &str,
+        out: &mut String,
+    ) {
         let doc = self.doc;
-        // Inside an instance, stacks are laid out again; elsewhere Sketch saved the result.
-        let stacked = if self.symbol_depth > 0
-            && let Some(layout) = layout::stack_layout(self, parent)
-        {
-            self.stack_frames(parent, &layout, new, ov)
-        } else {
-            Vec::new()
-        };
+        let frames = self.child_frames(parent, old, new, ov, self.symbol_depth > 0);
         // The mask in effect for the siblings above a mask layer: a clip path for an outline
         // mask, an SVG mask for an alpha mask.
         let mut clip: Option<(String, bool)> = None;
@@ -582,23 +703,24 @@ impl Ctx<'_> {
             if node.layer.should_break_mask_chain {
                 clip = None;
             }
-            let frame = stacked
-                .get(slot)
-                .copied()
-                .flatten()
-                .unwrap_or_else(|| geometry::constrain(node.frame(), node.layer.resizing_constraint, old, new));
+            let frame = frames[slot];
+            let is_mask = node.layer.has_clipping_mask && self.is_visible(c, ov);
+            let child_style = ov.style_for(doc, c);
+            if !is_mask
+                && self.is_visible(c, ov)
+                && child_style
+                    .layer_blur()
+                    .is_some_and(|b| b.is_enabled && b.blur_type == 3 && b.radius.unwrap_or(10.0) > 0.0)
+                && (!out.is_empty() || !backdrop_base.is_empty())
+            {
+                let source = format!("{backdrop_base}{out}");
+                let backdrop = self.backdrop_blur(&source, frame, &node.layer, &child_style);
+                out.push_str(&backdrop);
+            }
             let mut s = String::new();
             self.emit(c, frame, ov, false, &mut s);
-            match &clip {
-                Some((id, false)) if !s.is_empty() => {
-                    let _ = write!(out, r#"<g clip-path="url(#{id})">{s}</g>"#);
-                }
-                Some((id, true)) if !s.is_empty() => {
-                    let _ = write!(out, r#"<g mask="url(#{id})">{s}</g>"#);
-                }
-                _ => out.push_str(&s),
-            }
-            if node.layer.has_clipping_mask && self.is_visible(c, ov) {
+            if is_mask {
+                // A mask layer defines the mask for the layers above it; it is not painted itself.
                 clip = Some(if node.layer.clipping_mask_mode == Some(1) {
                     // An alpha mask lets the layers above show through as much as the mask
                     // layer itself is opaque, gradients included.
@@ -611,8 +733,134 @@ impl Ctx<'_> {
                 } else {
                     (self.mask_clip(c, frame), false)
                 });
+                continue;
+            }
+            match &clip {
+                Some((id, false)) if !s.is_empty() => {
+                    let _ = write!(out, r#"<g clip-path="url(#{id})">{s}</g>"#);
+                }
+                Some((id, true)) if !s.is_empty() => {
+                    let _ = write!(out, r#"<g mask="url(#{id})">{s}</g>"#);
+                }
+                _ => out.push_str(&s),
             }
         }
+    }
+
+    /// Whether any child asks for background blur (so the frame's own fills are painted for
+    /// the backdrop snapshot).
+    fn children_have_background_blur(&self, parent: NodeIdx, ov: &Overrides) -> bool {
+        let doc = self.doc;
+        doc.node(parent).children.iter().any(|&c| {
+            self.is_visible(c, ov)
+                && ov
+                    .style_for(doc, c)
+                    .layer_blur()
+                    .is_some_and(|b| b.is_enabled && b.blur_type == 3 && b.radius.unwrap_or(10.0) > 0.0)
+        })
+    }
+
+    /// The frame's own background fills, as painted under its children.
+    fn frame_fills(&mut self, style: &Style, f: Frame) -> String {
+        let radii = style.corner_radii().unwrap_or([0.0; 4]);
+        let outline = match style.corner_smoothing() {
+            Some(s) => geometry::smooth_rect_path(f, radii, s),
+            None => geometry::rect_path(f, radii),
+        };
+        let fills = Style {
+            fills: style.fills.iter().filter(|fill| !fill.is_tint()).cloned().collect(),
+            borders: Vec::new(),
+            ..style.clone()
+        };
+        let mut out = String::new();
+        self.paint(&outline, "nonzero", &fills, f, true, &mut out);
+        out
+    }
+
+    /// Background blur has no SVG primitive, so the layers already drawn underneath are cloned,
+    /// blurred and clipped to this layer's frame. This is an approximation for static output:
+    /// what is behind is blurred where the layer sits, with the requested saturation.
+    fn backdrop_blur(&mut self, source: &str, frame: Frame, layer: &Layer, style: &Style) -> String {
+        let Some(b) = style
+            .layer_blur()
+            .filter(|b| b.is_enabled && b.blur_type == 3 && b.radius.unwrap_or(10.0) > 0.0)
+        else {
+            return String::new();
+        };
+        if source.is_empty() {
+            return String::new();
+        }
+        let radius = b.radius.unwrap_or(10.0) / 2.0;
+        let local = Frame {
+            x: 0.0,
+            y: 0.0,
+            width: frame.width,
+            height: frame.height,
+        };
+        let radii = style.corner_radii().unwrap_or([0.0; 4]);
+        let outline = match style.corner_smoothing() {
+            Some(s) => geometry::smooth_rect_path(local, radii, s),
+            None => geometry::rect_path(local, radii),
+        };
+        let t = transform_attr(frame, layer);
+        let transform = if t.is_empty() {
+            String::new()
+        } else {
+            format!(r#" transform="{t}""#)
+        };
+        let clip_id = self.clip_path(&outline, "nonzero", &transform);
+        let filter_id = self.id("b");
+        let reach = radius * 2.0 + frame.width.max(frame.height) + 2.0;
+        let mut fx = format!(
+            r#"<filter id="{filter_id}" filterUnits="userSpaceOnUse" x="{}" y="{}" width="{}" height="{}" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="{}"/>"#,
+            n(frame.x - reach),
+            n(frame.y - reach),
+            n(frame.width + reach * 2.0),
+            n(frame.height + reach * 2.0),
+            n(radius)
+        );
+        let saturation = b.saturation.unwrap_or(1.0);
+        if (saturation - 1.0).abs() > 1e-9 {
+            let _ = write!(
+                fx,
+                r#"<feColorMatrix type="saturate" values="{}"/>"#,
+                n(saturation.max(0.0))
+            );
+        }
+        fx.push_str("</filter>");
+        self.defs.push_str(&fx);
+        format!(r#"<g clip-path="url(#{clip_id})"><g filter="url(#{filter_id})">{source}</g></g>"#)
+    }
+
+    /// Frames for `parent`'s children after a resize from `old` to `new`: re-laid-out stacks
+    /// inside instances, else the layer's resizing constraints.
+    fn child_frames(
+        &mut self,
+        parent: NodeIdx,
+        old: (f64, f64),
+        new: (f64, f64),
+        ov: &Overrides,
+        allow_stacks: bool,
+    ) -> Vec<Frame> {
+        let doc = self.doc;
+        let stacked = if allow_stacks && let Some(layout) = layout::stack_layout(self, parent) {
+            self.stack_frames(parent, &layout, new, ov)
+        } else {
+            Vec::new()
+        };
+        doc.node(parent)
+            .children
+            .iter()
+            .enumerate()
+            .map(|(slot, &c)| {
+                let node = doc.node(c);
+                stacked
+                    .get(slot)
+                    .copied()
+                    .flatten()
+                    .unwrap_or_else(|| geometry::constrain_layer(node.frame(), &node.layer, old, new))
+            })
+            .collect()
     }
 
     /// A layer's visibility, after any `isVisible` override.
@@ -758,6 +1006,124 @@ impl Ctx<'_> {
             self.warn("Some combined shapes (intersections or rotated parts) are approximated");
         }
         (d, if evenodd { "evenodd" } else { "nonzero" })
+    }
+
+    /// Whether a shape group needs its boolean operations or rotations drawn through masks.
+    fn shape_group_uses_mask(&self, idx: NodeIdx) -> bool {
+        let doc = self.doc;
+        doc.node(idx).children.iter().any(|&c| {
+            let child = doc.node(c);
+            child.layer.is_visible
+                && (child.layer.rotation != 0.0 || matches!(child.layer.boolean_operation, Some(1..=3)))
+        })
+    }
+
+    /// A shape group with subtract, intersection, difference or rotated parts. The group's
+    /// children are combined into one luminance mask with nested masks for each operation, then
+    /// the group's own style is painted through it. This works in vector SVG without flattening
+    /// the paths themselves, so shapes can overlap at any angle.
+    fn emit_shape_group_mask(&mut self, idx: NodeIdx, f: Frame, style: &Style, out: &mut String) {
+        let doc = self.doc;
+        let original = doc.node(idx).frame();
+        let ratio = |new: f64, old: f64| if old > 0.0 { new / old } else { 1.0 };
+        let (sx, sy) = (ratio(f.width, original.width), ratio(f.height, original.height));
+        let mut parts: Vec<(String, String, Option<i64>)> = Vec::new();
+        for &c in &doc.node(idx).children {
+            let child = doc.node(c);
+            if !child.layer.is_visible {
+                continue;
+            }
+            let cf = child.frame();
+            let placed = Frame {
+                x: f.x + cf.x * sx,
+                y: f.y + cf.y * sy,
+                width: cf.width * sx,
+                height: cf.height * sy,
+            };
+            let d = if child.class() == "shapeGroup" {
+                self.compound_path(c, placed).0
+            } else {
+                self.shape_path(c, placed).0
+            };
+            if d.is_empty() {
+                continue;
+            }
+            let rotation = child.layer.rotation;
+            let transform = if rotation != 0.0 {
+                let cx = placed.x + placed.width / 2.0;
+                let cy = placed.y + placed.height / 2.0;
+                format!(r#" transform="rotate({} {} {})""#, n(-rotation), n(cx), n(cy))
+            } else {
+                String::new()
+            };
+            let operation = child.layer.boolean_operation;
+            parts.push((d, transform, operation));
+        }
+        if parts.is_empty() {
+            return;
+        }
+        let region = r#"x="-1000000" y="-1000000" width="2000000" height="2000000""#;
+        let mut content = String::new();
+        for (i, (d, transform, operation)) in parts.iter().enumerate() {
+            let path = format!(r#"<path d="{d}"{transform}/>"#);
+            if i == 0 || matches!(operation, None | Some(-1 | 0)) {
+                content.push_str(&path);
+                continue;
+            }
+            match operation {
+                Some(1) => {
+                    // Subtract: a white area with the child cut out in black.
+                    let id = self.id("bm");
+                    let _ = write!(
+                        self.defs,
+                        r#"<mask id="{id}" maskUnits="userSpaceOnUse" {region}><rect {region} fill="white"/><path d="{d}"{transform} fill="black"/></mask>"#
+                    );
+                    content = format!(r#"<g mask="url(#{id})">{content}</g>"#);
+                }
+                Some(2) => {
+                    // Intersection: keep only what falls inside the child.
+                    let id = self.id("bm");
+                    let _ = write!(
+                        self.defs,
+                        r#"<mask id="{id}" maskUnits="userSpaceOnUse" {region}><path d="{d}"{transform} fill="white"/></mask>"#
+                    );
+                    content = format!(r#"<g mask="url(#{id})">{content}</g>"#);
+                }
+                Some(3) => {
+                    // Difference (XOR): current minus child, plus child minus current.
+                    let neg = self.id("bm");
+                    let _ = write!(
+                        self.defs,
+                        r#"<mask id="{neg}" maskUnits="userSpaceOnUse" {region}><rect {region} fill="white"/><path d="{d}"{transform} fill="black"/></mask>"#
+                    );
+                    let minus = format!(r#"<g mask="url(#{neg})">{content}</g>"#);
+                    let inv = self.id("bm");
+                    let _ = write!(
+                        self.defs,
+                        r#"<mask id="{inv}" maskUnits="userSpaceOnUse" {region}><rect {region} fill="white"/><g fill="black">{content}</g></mask>"#
+                    );
+                    let other = format!(r#"<g mask="url(#{inv})">{path}</g>"#);
+                    content = format!("{minus}{other}");
+                }
+                _ => content.push_str(&path),
+            }
+        }
+        let mask_id = self.id("bm");
+        let _ = write!(
+            self.defs,
+            r#"<mask id="{mask_id}" maskUnits="userSpaceOnUse" {region}><g fill="white">{content}</g></mask>"#
+        );
+        let mut painted = String::new();
+        for (d, transform, _) in &parts {
+            let mut part = String::new();
+            self.paint(d, "nonzero", style, f, true, &mut part);
+            if transform.is_empty() {
+                painted.push_str(&part);
+            } else {
+                let _ = write!(painted, r#"<g{transform}>{part}</g>"#);
+            }
+        }
+        let _ = write!(out, r#"<g mask="url(#{mask_id})">{painted}</g>"#);
     }
 
     fn emit_bitmap(&mut self, idx: NodeIdx, f: Frame, ov: &Overrides, out: &mut String) {

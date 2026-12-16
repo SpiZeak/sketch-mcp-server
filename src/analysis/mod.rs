@@ -16,7 +16,9 @@ use crate::sketch::document::{Document, NodeIdx};
 pub use content::find_nodes_by_text;
 pub use css::{component_spec, css_name, node_css, tokens_css};
 pub use layout::clips_content;
-pub use node::{background_color, corner_radii, multiple_node_info, node_info, node_position, node_style};
+pub use node::{
+    background_color, corner_radii, multiple_node_info, node_info, node_info_by_id, node_position, node_style,
+};
 pub use structure::{DocumentStructureOptions, StructureOptions, document_structure, page_structure};
 pub use summary::{GroupBy, nodes_summary};
 pub use symbols::{symbol_instance_styles, symbol_instances, symbol_master_by_symbol_id, symbol_masters};
@@ -380,6 +382,46 @@ mod tests {
     }
 
     #[test]
+    fn prototype_overlay_and_scrolling_fields_are_reported() {
+        let d = load_config(
+            &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+                {"_class": "artboard", "do_objectID": "A", "name": "Screen",
+                 "frame": {"x": 0, "y": 0, "width": 390, "height": 844},
+                 "prototypeScrolling": 2, "prototypeScrollingArea": 3,
+                 "presentationStyle": 2, "overlayBackgroundInteraction": 1,
+                 "overlaySettings": {"_class": "MSImmutableOverlaySettings", "hasBackground": true},
+                 "layers": [
+                    {"_class": "rectangle", "do_objectID": "L", "name": "Link",
+                     "frame": {"x": 0, "y": 0, "width": 10, "height": 10},
+                     "flow": {"_class": "MSImmutableFlowConnection", "destinationArtboardID": "B",
+                              "animationType": 2, "maintainScrollPosition": true}},
+                    {"_class": "rectangle", "do_objectID": "Z", "name": "Zero defaults",
+                     "frame": {"x": 0, "y": 0, "width": 10, "height": 10},
+                     "presentationStyle": 0, "overlayBackgroundInteraction": 0,
+                     "overlaySettings": {"_class": "MSImmutableOverlaySettings"}}
+                 ]},
+                {"_class": "artboard", "do_objectID": "B", "name": "Other",
+                 "frame": {"x": 500, "y": 0, "width": 390, "height": 844}}
+            ]}]}}),
+        )
+        .unwrap();
+        let screen = node_info(&d, d.find("A").unwrap());
+        let p = &screen["prototype"];
+        assert_eq!(p["scrolling"], 2, "{p}");
+        assert_eq!(p["scrollingArea"], 3, "{p}");
+        assert_eq!(p["presentationStyle"], 2, "{p}");
+        assert_eq!(p["overlayBackgroundInteraction"], 1, "{p}");
+        assert_eq!(p["overlaySettings"]["hasBackground"], true, "{p}");
+        let link = node_info(&d, d.find("L").unwrap());
+        assert_eq!(link["prototype"]["link"]["animationType"], "slideFromRight", "{link}");
+        assert_eq!(link["prototype"]["link"]["maintainScrollPosition"], true, "{link}");
+        assert!(
+            node_info(&d, d.find("Z").unwrap()).get("prototype").is_none(),
+            "zero defaults stay out of the output"
+        );
+    }
+
+    #[test]
     fn node_info_includes_shape_symbol_and_parent() {
         let d = doc();
         let r1 = node_info(&d, d.find("R1").unwrap());
@@ -415,5 +457,161 @@ mod tests {
         let v = nodes_summary(&d, d.find("P2"), GroupBy::Size, false, 5);
         assert_eq!(v["totalNodes"], 1);
         assert!(v.get("statistics").is_none());
+    }
+
+    #[test]
+    fn pins_and_relative_sizing_are_reported_and_become_css() {
+        let d = load_config(&json!({"document": {"pages": [
+            {"_class": "page", "do_objectID": "P", "layers": [
+                {"_class": "artboard", "do_objectID": "A", "name": "Screen",
+                 "frame": {"x": 0, "y": 0, "width": 200, "height": 100}, "layers": [
+                    {"_class": "rectangle", "do_objectID": "Stretch", "name": "Stretch",
+                     "horizontalPins": 5, "verticalPins": 5, "horizontalSizing": 0, "verticalSizing": 0,
+                     "frame": {"x": 10, "y": 10, "width": 80, "height": 20},
+                     "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": {"red": 1, "alpha": 1}}]}},
+                    {"_class": "rectangle", "do_objectID": "Relative", "name": "Relative",
+                     "horizontalPins": 0, "verticalPins": 4, "horizontalSizing": 3, "verticalSizing": 0,
+                     "percentageSize": "{0.5, 0.25}",
+                     "frame": {"x": 20, "y": 30, "width": 100, "height": 25}}
+                 ]}
+            ]}
+        ]}}))
+        .unwrap();
+        let rel = node_info(&d, d.find("Relative").unwrap());
+        assert_eq!(rel["pins"], json!({"horizontal": "none", "vertical": "max"}));
+        assert_eq!(rel["sizing"], json!({"horizontal": "relative", "vertical": "fixed"}));
+        assert_eq!(rel["percentageSize"], json!({"width": 0.5, "height": 0.25}));
+        let stretch = node_info(&d, d.find("Stretch").unwrap());
+        assert_eq!(stretch["pins"], json!({"horizontal": "all", "vertical": "all"}));
+
+        let css = node_css(&d, d.find("A").unwrap(), 1, 10, false)["css"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rule = |name: &str| {
+            let start = css.find(&format!(".{name} {{")).unwrap();
+            let end = start + css[start..].find('}').unwrap();
+            css[start..end].to_string()
+        };
+        let stretch = rule("stretch");
+        assert!(
+            stretch.contains("left: 10px") && stretch.contains("right: 110px"),
+            "{stretch}"
+        );
+        assert!(
+            stretch.contains("top: 10px") && stretch.contains("bottom: 70px"),
+            "{stretch}"
+        );
+        assert!(!stretch.contains("width:") && !stretch.contains("height:"), "{stretch}");
+        let rel = rule("relative");
+        assert!(rel.contains("width: 50%"), "{rel}");
+        assert!(rel.contains("left: 10%"), "{rel}");
+        assert!(rel.contains("bottom: 45px"), "{rel}");
+        assert!(rel.contains("height: 25px"), "{rel}");
+    }
+
+    #[test]
+    fn style_extras_are_reported_and_become_css() {
+        let d = load_config(&json!({"document": {"pages": [
+            {"_class": "page", "do_objectID": "P", "layers": [
+                {"_class": "artboard", "do_objectID": "A", "name": "Screen",
+                 "frame": {"x": 0, "y": 0, "width": 100, "height": 100}, "layers": [
+                    {"_class": "rectangle", "do_objectID": "Mix", "name": "Mix",
+                     "frame": {"x": 0, "y": 0, "width": 10, "height": 10},
+                     "style": {"contextSettings": {"blendMode": 2, "opacity": 1},
+                               "colorControls": {"isEnabled": true, "hue": 90, "saturation": 0.5, "brightness": 0.1, "contrast": 1.2}}},
+                    {"_class": "shapePath", "do_objectID": "Line", "name": "Line",
+                     "frame": {"x": 0, "y": 20, "width": 10, "height": 10},
+                     "style": {"startMarkerType": 1, "endMarkerType": 2, "miterLimit": 5,
+                               "borders": [{"isEnabled": true, "thickness": 1}]}},
+                    {"_class": "text", "do_objectID": "Label", "name": "Label",
+                     "frame": {"x": 0, "y": 40, "width": 100, "height": 30},
+                     "attributedString": {"string": "Hi", "attributes": [{"location": 0, "length": 2, "attributes": {
+                         "textStyleVerticalAlignmentKey": 1}}]}}
+                 ]}
+            ]}
+        ]}}))
+        .unwrap();
+        let mix = node_info(&d, d.find("Mix").unwrap());
+        assert_eq!(mix["style"]["blendMode"], "multiply");
+        assert_eq!(
+            mix["style"]["colorControls"],
+            json!({"hue": 90.0, "saturation": 0.5, "brightness": 0.1, "contrast": 1.2})
+        );
+        let line = node_info(&d, d.find("Line").unwrap());
+        assert_eq!(line["style"]["startMarker"], "openArrow");
+        assert_eq!(line["style"]["endMarker"], "filledArrow");
+        assert_eq!(line["style"]["miterLimit"], 5.0);
+        let label = node_info(&d, d.find("Label").unwrap());
+        assert_eq!(label["text"]["verticalAlignment"], "center");
+
+        let css = node_css(&d, d.find("A").unwrap(), 1, 10, false)["css"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rule = |name: &str| {
+            let start = css.find(&format!(".{name} {{")).unwrap();
+            let end = start + css[start..].find('}').unwrap();
+            css[start..end].to_string()
+        };
+        let mix = rule("mix");
+        assert!(mix.contains("mix-blend-mode: multiply"), "{mix}");
+        assert!(
+            mix.contains("filter: hue-rotate(90deg) saturate(0.5) brightness(1.1) contrast(1.2)"),
+            "{mix}"
+        );
+        let label = rule("label");
+        assert!(label.contains("display: flex"), "{label}");
+        assert!(label.contains("justify-content: center"), "{label}");
+    }
+
+    #[test]
+    fn blur_types_and_angular_gradients_become_css() {
+        let d = load_config(&json!({"document": {"pages": [
+            {"_class": "page", "do_objectID": "P", "layers": [
+                {"_class": "artboard", "do_objectID": "A", "name": "Screen",
+                 "frame": {"x": 0, "y": 0, "width": 100, "height": 100}, "layers": [
+                    {"_class": "rectangle", "do_objectID": "Bg", "name": "Frosted",
+                     "frame": {"x": 0, "y": 0, "width": 50, "height": 50},
+                     "style": {"blurs": [{"isEnabled": true, "type": 3, "radius": 8, "saturation": 0.5}]}},
+                    {"_class": "rectangle", "do_objectID": "Motion", "name": "Streak",
+                     "frame": {"x": 0, "y": 60, "width": 50, "height": 20},
+                     "style": {"blurs": [{"isEnabled": true, "type": 1, "radius": 10, "motionAngle": 45}]}},
+                    {"_class": "rectangle", "do_objectID": "Wheel", "name": "Wheel",
+                     "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+                     "style": {"fills": [{"isEnabled": true, "fillType": 1, "gradient": {
+                         "gradientType": 2, "from": "{0.5, 0.5}", "to": "{1, 0.5}",
+                         "stops": [{"position": 0, "color": {"red": 1, "alpha": 1}},
+                                   {"position": 1, "color": {"blue": 1, "alpha": 1}}]}}]}}
+                 ]}
+            ]}
+        ]}}))
+        .unwrap();
+        let css = node_css(&d, d.find("A").unwrap(), 1, 10, false)["css"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rule = |class: &str| {
+            let start = css.find(&format!(".{class} {{")).unwrap();
+            let end = start + css[start..].find('}').unwrap();
+            css[start..end].to_string()
+        };
+        let frosted = rule("frosted");
+        assert!(
+            frosted.contains("backdrop-filter: blur(4px) saturate(0.5)"),
+            "{frosted}"
+        );
+        let streak = rule("streak");
+        assert!(streak.contains("filter: blur(5px)"), "{streak}");
+        assert!(
+            css.contains("motion blur approximated as a uniform blur (angle 45 deg)"),
+            "{css}"
+        );
+        let wheel = rule("wheel");
+        assert!(wheel.contains("conic-gradient(from 90deg at 50% 50%,"), "{wheel}");
+        let motion = node_info(&d, d.find("Motion").unwrap());
+        assert_eq!(motion["style"]["blur"]["motionAngle"], 45.0);
+        let frosted_info = node_info(&d, d.find("Bg").unwrap());
+        assert_eq!(frosted_info["style"]["blur"]["saturation"], 0.5);
     }
 }

@@ -82,6 +82,7 @@ impl Ctx<'_> {
             (mf.width, mf.height),
             (f.width / scale, f.height / scale),
             &inner,
+            "",
             &mut kids,
         );
         self.active_masters.pop();

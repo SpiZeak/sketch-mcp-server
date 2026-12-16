@@ -379,9 +379,12 @@ fn unsupported_effects_are_reported() {
     let d = load_config(&json!({"document": {"pages": [
         {"_class": "page", "do_objectID": "P", "layers": [
             {"_class": "rectangle", "do_objectID": "R", "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
-             "style": {"innerShadows": [{"isEnabled": true, "blurRadius": 3, "color": {"alpha": 0.5}}]}},
-            {"_class": "text", "do_objectID": "T", "automaticallyDrawOnUnderlyingPath": true,
-             "frame": {"x": 0, "y": 30, "width": 40, "height": 20}, "attributedString": {"string": "Curved"}}
+             "style": {"innerShadows": [{"isEnabled": true, "blurRadius": 3, "spread": 2, "offsetX": 1, "color": {"alpha": 0.5}}]}},
+            {"_class": "group", "do_objectID": "G", "frame": {"x": 0, "y": 30, "width": 40, "height": 20},
+             "layers": [
+                {"_class": "text", "do_objectID": "T", "automaticallyDrawOnUnderlyingPath": true,
+                 "frame": {"x": 0, "y": 0, "width": 40, "height": 20}, "attributedString": {"string": "Curved"}}
+             ]}
         ]}
     ]}}))
     .unwrap();
@@ -392,9 +395,16 @@ fn unsupported_effects_are_reported() {
     };
     let r = render(&d, d.find("P").unwrap(), &opts).unwrap();
     assert!(
-        r.warnings.iter().any(|w| w.contains("Inner shadows")),
-        "{:?}",
+        !r.warnings.iter().any(|w| w.contains("Inner shadows")),
+        "inner shadows render now: {:?}",
         r.warnings
+    );
+    assert!(
+        r.svg.contains(r#"<feFuncA type="table" tableValues="1 0"/>"#)
+            && r.svg.contains(r#"<feMorphology"#)
+            && r.svg.contains(r#"result="ic0""#),
+        "{}",
+        r.svg
     );
     assert!(
         r.warnings.iter().any(|w| w.contains("Text on a path")),
@@ -406,9 +416,7 @@ fn unsupported_effects_are_reported() {
     let plain = doc();
     let r = render(&plain, plain.find("A").unwrap(), &opts).unwrap();
     assert!(
-        !r.warnings
-            .iter()
-            .any(|w| w.contains("Inner shadows") || w.contains("Text on a path")),
+        !r.warnings.iter().any(|w| w.contains("Text on a path")),
         "{:?}",
         r.warnings
     );
@@ -709,6 +717,49 @@ fn alpha_masks_become_svg_masks() {
 }
 
 #[test]
+fn mask_layers_are_not_painted_in_the_output() {
+    let d = load_config(
+        &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+            {"_class": "artboard", "do_objectID": "A1", "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+             "hasBackgroundColor": true, "backgroundColor": {"red": 0, "green": 1, "blue": 0, "alpha": 1}, "layers": [
+                {"_class": "rectangle", "do_objectID": "M1", "hasClippingMask": true, "clippingMaskMode": 1,
+                 "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+                 "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": {"blue": 1, "alpha": 1}}]}},
+                {"_class": "rectangle", "do_objectID": "R1", "frame": {"x": 0, "y": 0, "width": 50, "height": 50},
+                 "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": {"red": 1, "alpha": 1}}]}}
+             ]},
+            {"_class": "artboard", "do_objectID": "A2", "frame": {"x": 120, "y": 0, "width": 100, "height": 100},
+             "hasBackgroundColor": true, "backgroundColor": {"red": 0, "green": 1, "blue": 0, "alpha": 1}, "layers": [
+                {"_class": "rectangle", "do_objectID": "M2", "hasClippingMask": true, "clippingMaskMode": 0,
+                 "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+                 "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": {"blue": 1, "alpha": 1}}]}},
+                {"_class": "rectangle", "do_objectID": "R2", "frame": {"x": 0, "y": 0, "width": 50, "height": 50},
+                 "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": {"red": 1, "alpha": 1}}]}}
+             ]}
+        ]}]}}),
+    )
+    .unwrap();
+    let opts = RenderOptions {
+        format: Format::Png,
+        scale: 1.0,
+        max_size: 100,
+    };
+    for (id, mask_svg) in [("A1", "mask-type=\"alpha\""), ("A2", "clip-path")] {
+        let r = render(&d, d.find(id).unwrap(), &opts).unwrap();
+        assert!(r.svg.contains(mask_svg), "{id}: {}", r.svg);
+        let png = r.png.unwrap();
+        let image = tiny_skia::Pixmap::decode_png(&png.data).unwrap();
+        let covered = image.pixel(25, 25).unwrap().demultiply();
+        assert!(covered.red() > 200 && covered.green() < 50, "{id} content: {covered:?}");
+        let outside = image.pixel(75, 75).unwrap().demultiply();
+        assert!(
+            outside.green() > 200 && outside.blue() < 50,
+            "{id} mask layer stays unpainted, background shows: {outside:?}"
+        );
+    }
+}
+
+#[test]
 fn instances_can_override_images() {
     let d = load_config(&json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
         {"_class": "symbolMaster", "do_objectID": "M", "symbolID": "S", "frame": {"x": 0, "y": 0, "width": 10, "height": 10},
@@ -735,4 +786,278 @@ fn instances_can_override_images() {
         "{:?}",
         r.warnings
     );
+}
+
+#[test]
+fn image_overrides_paint_the_overridden_image() {
+    let png = |red: u8, blue: u8| {
+        let mut pm = tiny_skia::Pixmap::new(1, 1).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(red, 0, blue, 255));
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, pm.encode_png().unwrap())
+    };
+    let d = load_config(
+        &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+            {"_class": "symbolMaster", "do_objectID": "M", "symbolID": "S",
+             "frame": {"x": 0, "y": 0, "width": 10, "height": 10}, "layers": [
+                {"_class": "bitmap", "do_objectID": "Img", "frame": {"x": 0, "y": 0, "width": 10, "height": 10},
+                 "image": {"data": {"_data": png(0, 255)}}}
+             ]},
+            {"_class": "symbolInstance", "do_objectID": "I", "symbolID": "S",
+             "frame": {"x": 20, "y": 0, "width": 10, "height": 10},
+             "overrideValues": [{"overrideName": "Img_image",
+                                 "value": {"data": {"_data": png(255, 0)}}}]}
+        ]}]}}),
+    )
+    .unwrap();
+    let opts = RenderOptions {
+        format: Format::Png,
+        scale: 1.0,
+        max_size: 100,
+    };
+    let r = render(&d, d.find("I").unwrap(), &opts).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let image = tiny_skia::Pixmap::decode_png(&r.png.unwrap().data).unwrap();
+    let px = image.pixel(5, 5).unwrap().demultiply();
+    assert!(px.red() > 200 && px.blue() < 50, "overridden image is red: {px:?}");
+    let master = render(&d, d.find("M").unwrap(), &opts).unwrap();
+    let image = tiny_skia::Pixmap::decode_png(&master.png.unwrap().data).unwrap();
+    let px = image.pixel(5, 5).unwrap().demultiply();
+    assert!(px.blue() > 200 && px.red() < 50, "master image stays blue: {px:?}");
+}
+
+#[test]
+fn instance_children_follow_pins_and_relative_sizing() {
+    let d = page(json!([
+        {"_class": "symbolMaster", "do_objectID": "M", "name": "Box", "symbolID": "S",
+         "frame": {"x": 0, "y": 0, "width": 100, "height": 100}, "layers": [
+            {"_class": "rectangle", "do_objectID": "Stretch", "name": "Stretch",
+             "horizontalPins": 5, "verticalPins": 5, "horizontalSizing": 0, "verticalSizing": 0,
+             "frame": {"x": 10, "y": 10, "width": 80, "height": 20},
+             "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(1.0, 0.0, 0.0)}]}},
+            {"_class": "rectangle", "do_objectID": "Rel", "name": "Rel",
+             "horizontalPins": 0, "verticalPins": 0, "horizontalSizing": 3, "verticalSizing": 3,
+             "percentageSize": "{0.5, 0.25}",
+             "frame": {"x": 10, "y": 20, "width": 50, "height": 25},
+             "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(0.0, 0.0, 1.0)}]}}
+         ]},
+        {"_class": "symbolInstance", "do_objectID": "I", "name": "Big", "symbolID": "S",
+         "frame": {"x": 0, "y": 0, "width": 200, "height": 100}}
+    ]));
+    let s = svg(&d, "I");
+    // Both horizontal pins stretch the fixed-width layer with the instance.
+    assert!(s.contains(r#"transform="translate(10 10)""#), "{s}");
+    assert!(s.contains("M0 0H180V20H0Z"), "stretched shape: {s}");
+    // Relative sizing with no pins scales size and position proportionally.
+    assert!(s.contains(r#"transform="translate(20 20)""#), "{s}");
+    assert!(s.contains("M0 0H100V25H0Z"), "relative shape: {s}");
+}
+
+#[test]
+fn text_is_aligned_vertically_in_its_frame() {
+    let d = load_config(
+        &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+            json!({"_class": "text", "do_objectID": "Top", "name": "Top", "textBehaviour": 2,
+                   "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+                   "attributedString": {"string": "Hi", "attributes": [{"location": 0, "length": 2, "attributes": {
+                       "MSAttributedStringFontAttribute": {"attributes": {"name": "Arial", "size": 16}},
+                       "paragraphStyle": {"maximumLineHeight": 20},
+                       "textStyleVerticalAlignmentKey": 0}}]}}),
+            json!({"_class": "text", "do_objectID": "Mid", "name": "Mid", "textBehaviour": 2,
+                   "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+                   "attributedString": {"string": "Hi", "attributes": [{"location": 0, "length": 2, "attributes": {
+                       "MSAttributedStringFontAttribute": {"attributes": {"name": "Arial", "size": 16}},
+                       "paragraphStyle": {"maximumLineHeight": 20},
+                       "textStyleVerticalAlignmentKey": 1}}]}}),
+            json!({"_class": "text", "do_objectID": "Bottom", "name": "Bottom", "textBehaviour": 2,
+                   "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+                   "attributedString": {"string": "Hi", "attributes": [{"location": 0, "length": 2, "attributes": {
+                       "MSAttributedStringFontAttribute": {"attributes": {"name": "Arial", "size": 16}},
+                       "paragraphStyle": {"maximumLineHeight": 20},
+                       "textStyleVerticalAlignmentKey": 2}}]}})
+        ]}]}}),
+    )
+    .unwrap();
+    let top = svg(&d, "Top");
+    let mid = svg(&d, "Mid");
+    let bottom = svg(&d, "Bottom");
+    assert!(top.contains(r#"y="15.6""#), "top baseline: {top}");
+    assert!(mid.contains(r#"y="55.6""#), "middle baseline: {mid}");
+    assert!(bottom.contains(r#"y="95.6""#), "bottom baseline: {bottom}");
+}
+
+#[test]
+fn blend_modes_markers_and_color_controls_reach_svg() {
+    let d = page(json!([
+        {"_class": "rectangle", "do_objectID": "Blend", "name": "Blend",
+         "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+         "style": {"contextSettings": {"blendMode": 2, "opacity": 1},
+                   "fills": [{"isEnabled": true, "fillType": 0, "color": color(1.0, 0.0, 0.0)}]}},
+        {"_class": "shapePath", "do_objectID": "Arrow", "name": "Arrow", "isClosed": false,
+         "frame": {"x": 0, "y": 40, "width": 100, "height": 20},
+         "points": [{"point": "{0, 0}"}, {"point": "{1, 1}"}],
+         "style": {"startMarkerType": 1, "endMarkerType": 2, "miterLimit": 5,
+                   "borders": [{"isEnabled": true, "thickness": 2, "position": 0, "color": color(0.0, 0.0, 0.0)}]}},
+        {"_class": "rectangle", "do_objectID": "Photo", "name": "Photo",
+         "frame": {"x": 0, "y": 80, "width": 20, "height": 20},
+         "style": {"colorControls": {"isEnabled": true, "hue": 90, "saturation": 0.5, "brightness": 0.1, "contrast": 1.2},
+                   "fills": [{"isEnabled": true, "fillType": 0, "color": color(0.0, 1.0, 0.0)}]}}
+    ]));
+    let blend = svg(&d, "Blend");
+    assert!(blend.contains(r#"style="mix-blend-mode:multiply""#), "{blend}");
+    let arrow = svg(&d, "Arrow");
+    assert!(arrow.contains("<marker "), "{arrow}");
+    assert!(arrow.contains("marker-start=\"url(#k"), "{arrow}");
+    assert!(arrow.contains("marker-end=\"url(#k"), "{arrow}");
+    assert!(arrow.contains(r#"stroke-miterlimit="5""#), "{arrow}");
+    let photo = svg(&d, "Photo");
+    assert!(photo.contains(r#"type="hueRotate""#), "{photo}");
+    assert!(photo.contains(r#"type="saturate""#), "{photo}");
+    assert!(photo.contains("<feComponentTransfer"), "{photo}");
+    assert!(photo.contains(r#"slope="1.2""#), "{photo}");
+}
+
+#[test]
+fn background_and_motion_blur_are_approximated() {
+    let d = page(json!([
+        {"_class": "artboard", "do_objectID": "A", "name": "Screen",
+         "frame": {"x": 0, "y": 0, "width": 100, "height": 100}, "layers": [
+            {"_class": "rectangle", "do_objectID": "R1", "frame": {"x": 0, "y": 0, "width": 60, "height": 60},
+             "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(1.0, 0.0, 0.0)}]}},
+            {"_class": "rectangle", "do_objectID": "R2", "frame": {"x": 20, "y": 20, "width": 60, "height": 60},
+             "style": {"blurs": [{"isEnabled": true, "type": 3, "radius": 8, "saturation": 0.5}],
+                       "fills": [{"isEnabled": true, "fillType": 0, "color": {"red": 0, "green": 0, "blue": 1, "alpha": 0.4}}]}},
+            {"_class": "rectangle", "do_objectID": "R3", "frame": {"x": 0, "y": 70, "width": 20, "height": 20},
+             "style": {"blurs": [{"isEnabled": true, "type": 1, "radius": 10, "motionAngle": 0}],
+                       "fills": [{"isEnabled": true, "fillType": 0, "color": color(0.0, 1.0, 0.0)}]}}
+         ]}
+    ]));
+    let s = svg(&d, "A");
+    assert!(s.contains(r#"filter="url(#b"#), "background blur filter: {s}");
+    assert!(s.contains(r#"stdDeviation="4""#), "background blur radius: {s}");
+    assert!(
+        s.contains(r#"type="saturate" values="0.5""#),
+        "background saturation: {s}"
+    );
+    assert!(
+        s.contains(r#"stdDeviation="5 0.01""#),
+        "motion blur follows the angle: {s}"
+    );
+    assert!(
+        s.contains(r#"clip-path="url(#c"#),
+        "background blur is clipped to its layer: {s}"
+    );
+}
+
+#[test]
+fn angular_gradients_are_drawn_as_wedges() {
+    let d = page(json!([
+        {"_class": "artboard", "do_objectID": "A", "name": "Screen",
+         "frame": {"x": 0, "y": 0, "width": 100, "height": 100}, "layers": [
+            {"_class": "rectangle", "do_objectID": "R", "name": "Wheel",
+             "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+             "style": {"fills": [{"isEnabled": true, "fillType": 1, "gradient": {
+                 "gradientType": 2, "from": "{0.5, 0.5}", "to": "{1, 0.5}",
+                 "stops": [{"position": 0, "color": color(1.0, 0.0, 0.0)},
+                           {"position": 1, "color": color(0.0, 0.0, 1.0)}]}}]}}
+         ]}
+    ]));
+    let opts = RenderOptions {
+        format: Format::Png,
+        scale: 1.0,
+        max_size: 1000,
+    };
+    let r = render(&d, d.find("A").unwrap(), &opts).unwrap();
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("Angular gradients")),
+        "{:?}",
+        r.warnings
+    );
+    assert!(r.svg.matches("<path d=\"M50 50L").count() > 50, "wedge fan: {}", r.svg);
+    let png = r.png.unwrap();
+    let image = tiny_skia::Pixmap::decode_png(&png.data).unwrap();
+    let right = image.pixel(90, 50).unwrap();
+    assert!(right.red() > right.blue(), "right side is the start colour: {right:?}");
+    let end = image.pixel(90, 40).unwrap();
+    assert!(
+        end.blue() > end.red(),
+        "just before the start is the end colour: {end:?}"
+    );
+}
+
+#[test]
+fn text_on_a_path_uses_text_path() {
+    let d = page(json!([
+        {"_class": "shapePath", "do_objectID": "Path", "name": "Wave", "isClosed": false,
+         "frame": {"x": 0, "y": 0, "width": 100, "height": 20},
+         "points": [{"point": "{0, 0.5}"}, {"point": "{1, 0.5}"}]},
+        {"_class": "text", "do_objectID": "T", "name": "On path", "automaticallyDrawOnUnderlyingPath": true,
+         "frame": {"x": 0, "y": 0, "width": 100, "height": 20},
+         "attributedString": {"string": "Along", "attributes": [{"location": 0, "length": 5, "attributes": {
+             "MSAttributedStringFontAttribute": {"attributes": {"name": "Helvetica", "size": 12}}}}]}}
+    ]));
+    let opts = RenderOptions {
+        format: Format::Svg,
+        scale: 1.0,
+        max_size: 1000,
+    };
+    let r = render(&d, d.find("T").unwrap(), &opts).unwrap();
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("Text on a path")),
+        "{:?}",
+        r.warnings
+    );
+    assert!(r.svg.contains("<textPath "), "{}", r.svg);
+    assert!(r.svg.contains(r##"d="M0 10L100 10""##), "underlying path: {}", r.svg);
+    assert!(r.svg.contains("Along"), "{}", r.svg);
+}
+
+#[test]
+fn combined_shapes_use_masks_for_booleans_and_rotation() {
+    let d = page(json!([
+        {"_class": "shapeGroup", "do_objectID": "G", "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+         "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(1.0, 0.0, 0.0)}]},
+         "layers": [
+            {"_class": "rectangle", "do_objectID": "A", "frame": {"x": 0, "y": 0, "width": 60, "height": 60}},
+            {"_class": "rectangle", "do_objectID": "B", "frame": {"x": 30, "y": 30, "width": 60, "height": 60},
+             "booleanOperation": 2}
+         ]},
+        {"_class": "shapeGroup", "do_objectID": "G2", "frame": {"x": 120, "y": 0, "width": 100, "height": 100},
+         "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(0.0, 0.0, 1.0)}]},
+         "layers": [
+            {"_class": "rectangle", "do_objectID": "C", "frame": {"x": 0, "y": 0, "width": 60, "height": 60}},
+            {"_class": "rectangle", "do_objectID": "D", "frame": {"x": 30, "y": 30, "width": 60, "height": 60},
+             "booleanOperation": 1}
+         ]},
+        {"_class": "shapeGroup", "do_objectID": "G3", "frame": {"x": 240, "y": 0, "width": 100, "height": 100},
+         "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": color(0.0, 1.0, 0.0)}]},
+         "layers": [
+            {"_class": "rectangle", "do_objectID": "E", "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+             "rotation": 45}
+         ]}
+    ]));
+    let opts = RenderOptions {
+        format: Format::Png,
+        scale: 1.0,
+        max_size: 1000,
+    };
+    let extras = RenderExtras {
+        transparent: true,
+        ..Default::default()
+    };
+    let r = render_with(&d, d.find("G").unwrap(), &opts, &extras).unwrap();
+    assert!(r.svg.contains("<mask id=\"bm"), "{}", r.svg);
+    let image = tiny_skia::Pixmap::decode_png(&r.png.as_ref().unwrap().data).unwrap();
+    assert_eq!(image.pixel(10, 10).unwrap().alpha(), 0, "outside the intersection");
+    let hit = image.pixel(45, 45).unwrap();
+    assert!(hit.alpha() > 200 && hit.red() > 200, "inside the intersection: {hit:?}");
+    assert_eq!(image.pixel(75, 75).unwrap().alpha(), 0, "outside the intersection");
+
+    let s2 = svg(&d, "G2");
+    assert!(s2.contains("fill=\"black\""), "subtract uses a cut-out mask: {s2}");
+    let s3 = svg(&d, "G3");
+    assert!(
+        s3.contains("rotate(-45 10 10)"),
+        "rotated parts keep their rotation: {s3}"
+    );
+    assert!(s3.contains("<mask id=\"bm"), "{s3}");
 }

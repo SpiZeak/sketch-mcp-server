@@ -123,6 +123,16 @@ pub struct Layer {
     /// Sketch resizing bitmask; a cleared bit pins that edge/dimension. 63 = fully flexible.
     #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub resizing_constraint: Option<i64>,
+    /// Sketch 2025+ pinning along each axis: bit 1 = left/top, bit 4 = right/bottom.
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pub horizontal_pins: Option<i64>,
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pub vertical_pins: Option<i64>,
+    /// Relative size (`"{w, h}"`, fractions of the parent) for a relatively sized layer.
+    #[serde(default, deserialize_with = "lenient::opt_string")]
+    pub percentage_size: Option<String>,
+    #[serde(default, deserialize_with = "lenient::opt_bool")]
+    pub has_explicit_constraints: Option<bool>,
     /// On a mask (`hasClippingMask`): 0 masks by the layer's outline, 1 by its alpha.
     #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub clipping_mask_mode: Option<i64>,
@@ -144,6 +154,16 @@ pub struct Layer {
     /// A screen's prototype scrolling setting, as Sketch stores it.
     #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub prototype_scrolling: Option<i64>,
+    /// The scrolling area setting, as Sketch stores it.
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pub prototype_scrolling_area: Option<i64>,
+    /// Prototype overlay presentation, as Sketch stores it (enums are not documented).
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pub presentation_style: Option<i64>,
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pub overlay_background_interaction: Option<i64>,
+    #[serde(default)]
+    pub overlay_settings: Raw,
     /// The device size a screen is previewed at (`MSImmutablePrototypeViewport`).
     #[serde(default)]
     pub prototype_viewport: Raw,

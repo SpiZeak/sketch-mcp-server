@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::content::{NodeFields, ShownNode, node_json};
 use super::{brief, id_value};
+use crate::render::LayoutEngine;
 use crate::sketch::document::{Document, NodeIdx};
 
 /// How a hierarchy is built and which fields its nodes carry.
@@ -54,7 +55,8 @@ struct Built {
 /// on the root when the node budget cut it short.
 fn hierarchy(doc: &Document, root: NodeIdx, opts: &StructureOptions) -> Value {
     let fields = opts.node_fields();
-    let start = ShownNode::root(root);
+    let start = ShownNode::root_of(doc, root);
+    let mut layout = LayoutEngine::new(doc);
     let mut arena = vec![Built {
         value: node_json(doc, &start, fields),
         kids: Vec::new(),
@@ -65,7 +67,7 @@ fn hierarchy(doc: &Document, root: NodeIdx, opts: &StructureOptions) -> Value {
     let mut queue: VecDeque<(ShownNode, Option<usize>, usize)> = VecDeque::from([(start, Some(0), 0)]);
     let (mut included, mut available) = (0usize, 0usize);
     while let Some((n, slot, depth)) = queue.pop_front() {
-        let kids = n.children(doc, opts.expand_instances);
+        let kids = n.children(doc, opts.expand_instances, &mut layout);
         if let Some(s) = slot {
             arena[s].total_kids = kids.len();
         }

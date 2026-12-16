@@ -1,5 +1,30 @@
 # Changelog
 
+# 2.2.0 (2026-12-16)
+
+
+### Features
+
+* `getNodeInfo` and `getMultipleNodeInfo` accept compound IDs `<instanceId>/<layerId>` (and chains through nested instances) to show a layer as a specific instance does, with overrides, effective style, computed size and visibility.
+* Expanded instances in structures and CSS now apply shared layer/text style overrides, per-colour overrides, text alignment and vertical sizing, and recompute child geometry for stacks, pins (Sketch 2025 `horizontalPins`/`verticalPins`), relative sizing (`percentageSize`) and resizing constraints.
+* `getNodeInfo` reports Sketch 2025 pins, relative percentages, explicit constraints, vertical text alignment, blend modes, line markers and miter limits, image colour controls, and prototype overlay, presentation and scrolling fields.
+* `getNodeCss` emits pins as the matching edge declarations, vertical text alignment as flex alignment, blend modes, line markers/notes, colour-control filters, background/motion blur notes and conic gradients.
+* `exportAssets` renders JPG and WebP export presets, honours `shouldTrim` (cropping to visible content), `includedLayerIds` (export only selected layers), absolute preset sizes (`absoluteSize` with `visibleScaleType`) and names `.jpg` files. PDF, TIFF and EPS presets are skipped with a clear reason.
+* Rendering: inner shadows use an inverted-alpha SVG filter; angular gradients are drawn as a clipped fan of wedges; text on a path uses SVG `textPath`; combined shapes with subtract, intersection, difference or rotated parts are drawn through nested masks; background blur blurs a clipped copy of the layers underneath; motion blur uses per-axis standard deviations from its angle.
+
+
+### Bug Fixes
+
+* Slice layers render their parent's content inside the slice frame with the slice's background, instead of producing empty images.
+* Mask layers (both outline and alpha masks) are no longer painted as ordinary content in the output.
+* Renders no longer draw image colour controls as ignored filters or warn that inner shadows and text paths are unsupported; the remaining approximation notes are reported in `warnings`.
+
+
+### Documentation
+
+* README describes the new node info fields, compound instance IDs, export formats and options, and the updated rendering approximations and supported effects.
+
+
 # 2.1.6 (2026-12-16)
 
 
