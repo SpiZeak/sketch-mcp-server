@@ -23,7 +23,8 @@ OPTIONS:
 
 ENVIRONMENT:
     SKETCH_MCP_MAX_RESPONSE_BYTES   Cap on JSON tool results (default 262144; 0 = unlimited)
-    RUST_LOG                        Log filter for stderr, e.g. sketch_mcp_server=debug
+    SKETCH_MCP_FONT_DIRS            Extra font folders for rendering, separated like PATH
+    RUST_LOG                       Log filter for stderr, e.g. sketch_mcp_server=debug
 ";
 
 enum Mode {

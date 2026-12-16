@@ -10,6 +10,16 @@ variables); see [Sketch 2025 and newer](#sketch-2025-and-newer). See
 [Migrating from 1.x](#migrating-from-1x) for what changed. The 1.x npm package is no longer
 maintained.
 
+## Why not let the AI read the file?
+
+A `.sketch` file is a zip archive of JSON. Read directly, an AI has to unpack it and interpret
+the format itself: colours are floats between 0 and 1, styles and symbols are internal IDs,
+stacks and sizing follow Sketch's own rules, and there is no picture of the design beyond the
+small preview Sketch saves. Large documents do not fit at all: one with 26,000 layers holds
+74 MB of JSON. With this server the AI asks for what it needs instead: a summary, one
+screen's structure, CSS, design tokens, component specs, and rendered images to compare its
+work against.
+
 ## Install
 
 ### Prebuilt binary
@@ -26,10 +36,15 @@ self-contained binary per platform, with a `.sha256` file next to it:
 | Windows x86_64 | `sketch-mcp-server-x86_64-pc-windows-msvc.exe` |
 
 ```bash
+mkdir -p ~/.local/bin
 curl -fL -o ~/.local/bin/sketch-mcp-server \
   https://github.com/SpiZeak/sketch-mcp-server/releases/latest/download/sketch-mcp-server-aarch64-apple-darwin
 chmod +x ~/.local/bin/sketch-mcp-server
 ```
+
+Replace the asset name with your platform's from the table. `~/.local/bin` is on `PATH` on
+many Linux distributions but not on macOS by default: add it (for example
+`export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc`) or give MCP clients the full path.
 
 The macOS binaries are not notarized. Downloading with `curl` avoids Gatekeeper's
 quarantine; if you download through a browser, run
@@ -52,8 +67,12 @@ This puts `sketch-mcp-server` in `~/.cargo/bin`.
 stdio (the default):
 
 ```bash
-claude mcp add sketch -- sketch-mcp-server
+claude mcp add -s user sketch -- sketch-mcp-server
 ```
+
+`-s user` makes the server available in all your projects. Without `-s` it is added to the
+current project only; `-s project` writes it to the repository's `.mcp.json`, so everyone
+working in that repository gets it (each person still needs the binary).
 
 ```json
 {
@@ -104,6 +123,17 @@ the HTTP endpoint to untrusted networks.
 | `SKETCH_MCP_MAX_RESPONSE_BYTES` | Largest JSON tool result (default 262144, `0` = no limit). Larger results return an error explaining how to narrow the request. |
 | `RUST_LOG` | Log filter for stderr, e.g. `sketch_mcp_server=debug`. |
 | `SKETCH_MCP_FONT_DIRS` | Extra font folders for rendering, separated like `PATH`. Fonts embedded in the document are always used, and so are fonts embedded in its libraries' `.sketch` files when they sit next to it under the library's name (e.g. `Design System.sketch`). |
+
+`sketch-mcp-server --help` lists these options and variables; `--version` prints the version.
+
+## Example prompts
+
+Once the server is added, ask in plain language and the AI picks the tools:
+
+- "Load ~/Design/app.sketch and list its pages and main screens."
+- "Build the Checkout frame in React with CSS modules, using the design tokens as CSS variables."
+- "Write a spec for the Button component's variants."
+- "Render the Checkout frame and compare it with the page you built."
 
 ## Tools
 
@@ -166,33 +196,51 @@ Start broad and narrow down, rather than dumping the whole document:
 | Implementing a screen | `getNodeCss` on the frame, `getComponentSpec` for each component it uses |
 | Visual confirmation | `renderNodeAsBase64` |
 
+## Troubleshooting
+
+- **The server does not connect.** Run `claude mcp get sketch` (or `/mcp` in Claude Code) to
+  see its status and command. Usually the command does not exist: use the binary's full path,
+  and check that it runs with `sketch-mcp-server --version`.
+- **Text renders in the wrong font.** The font is not installed. Install it, or point
+  `SKETCH_MCP_FONT_DIRS` at a folder that has it.
+- **A result is "over the response limit".** Narrow the request with `fields`, `maxDepth`,
+  `summaryMode` or a `pageId`, page through lists with `limit` and `offset`, or raise
+  `SKETCH_MCP_MAX_RESPONSE_BYTES`.
+- **macOS refuses to run the binary.** Run `xattr -d com.apple.quarantine sketch-mcp-server`
+  once.
+
 ## Rendering
 
 PNGs are rendered with [resvg](https://github.com/linebender/resvg). The renderer handles:
 - layer frames, rotation, flips and opacity
-- Sketch bezier paths, per-corner radii and combined shapes
+- Sketch bezier paths, per-corner radii and combined shapes (intersections and rotated parts
+  are approximated)
 - solid, linear and radial fills, plus image fills
 - inside, centre and outside borders, with dashes
 - drop shadows and gaussian blur, and clipping masks
-- embedded bitmaps
+- embedded bitmaps in PNG, JPEG, GIF or WebP
 - styled text runs, with wrapping for fixed-width text, including CJK
 - symbol instances, with text and nested-symbol overrides, instance `scale`, and resizing constraints
 - Sketch 2025+ frames (fills, borders, corner radii, smooth corners, per-side borders, clipping), tints on graphics and instances, and stack layout inside instances (wrapping stacks included), laid out again for their size and overrides
 - overrides of visibility, tint, text colour and alignment, and fill and border colours
 
+SVG renders of artboards, frames and symbol masters without a background colour are
+transparent, as in Sketch's own export. PNGs always get an opaque white base.
+
 Fonts come from the system, `SKETCH_MCP_FONT_DIRS`, fonts embedded in the document, and fonts
-embedded in the `.sketch` files of its libraries when they sit next to it. When a font is
+embedded in the `.sketch` files of its libraries when they sit next to it. Variable fonts get
+their real family and weight from the font's named instances and weight axis. When a font is
 missing, a short list of likely fallbacks is searched instead of every installed font,
-which matters on machines with thousands of fonts. A render's metadata lists any
-approximations as `warnings`.
+which matters on machines with thousands of fonts.
 
 Text is measured by shaping it (with [HarfRust](https://github.com/harfbuzz/harfrust)), so
 wrapping and stack layout account for kerning and ligatures. For PNG output, images drawn well
 below their own size are resampled once per render to the pixels they cover, so pages that
 repeat large photos as thumbnails render several times faster and without aliasing.
 
-The renderer does not yet handle text on paths, angular gradients (drawn as linear),
-background blur, or inner shadows.
+The renderer does not yet handle text on paths (drawn as ordinary text), angular gradients
+(drawn as linear), background and motion blur, inner shadows, or images in other formats. A
+render's metadata lists each of these, and the approximated shapes above, as `warnings`.
 
 ## Sketch 2025 and newer
 
@@ -233,7 +281,7 @@ The tools report this as follows:
 
 ## Performance
 
-Measured on a document with 74 MB of JSON (26k layers):
+Measured with version 2.0.0 on a document with 74 MB of JSON (26k layers):
 
 | | Load | Peak memory |
 |---|---|---|
@@ -261,12 +309,16 @@ cargo run -- --http 127.0.0.1:3000
 
 ### Releasing
 
-1. Set `version` in `Cargo.toml` and add the entry to `CHANGELOG.md`.
-2. Commit, then tag and push: `git tag v2.1.3 && git push origin v2.1.3`.
+1. Set `version` in `Cargo.toml`, set `v=` in the
+   [config without installing](#without-installing-macos-and-linux) to the new tag, and add
+   the entry to `CHANGELOG.md`.
+2. Commit, then tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
 The [release workflow](.github/workflows/release.yml) checks that the tag matches the
 crate version, runs clippy and the tests, builds the five binaries, and publishes the
-GitHub release.
+GitHub release. Its notes start with a table of which file is for which computer, with
+setup steps, above GitHub's generated list of changes. When you add or remove a target,
+update that table in the workflow as well as the one under [Install](#prebuilt-binary).
 
 ## License
 

@@ -1,7 +1,0 @@
-{
-  "mcpServers": {
-    "sketch-mcp-server": {
-      "command": "sketch-mcp-server"
-    }
-  }
-}
