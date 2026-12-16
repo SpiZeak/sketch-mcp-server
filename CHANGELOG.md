@@ -1,5 +1,13 @@
 # Changelog
 
+# 2.1.6 (2026-12-16)
+
+
+### Bug Fixes
+
+* Frames clip their content as in Sketch: with Clip Content at its default (`clippingBehavior` 0, or none), images larger than their frame are cropped instead of spilling over neighbouring layers. Only Clip Content turned off (`clippingBehavior` 2) leaves content unclipped. `getNodeInfo` reports `clipsContent` for every frame, and `getNodeCss` gives frames that clip `overflow: hidden`.
+
+
 # 2.1.5 (2026-12-16)
 
 
