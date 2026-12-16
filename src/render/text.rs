@@ -14,6 +14,9 @@ use crate::sketch::style::{self, Color, Style, TextInfo, TextRun};
 
 impl Ctx<'_> {
     pub(super) fn emit_text(&mut self, idx: NodeIdx, f: Frame, style: &Style, ov: &Overrides, out: &mut String) {
+        if self.doc.node(idx).layer.automatically_draw_on_underlying_path {
+            self.warn("Text on a path is drawn as ordinary text");
+        }
         let info = self.text_info(idx, style, ov);
         let wraps = self.text_wraps(idx, ov);
         let lines = self.wrap_lines(&info, wraps.then_some(f.width));

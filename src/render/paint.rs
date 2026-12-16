@@ -251,6 +251,9 @@ impl Ctx<'_> {
         if layer_blur.is_some_and(|b| b.blur_type != 0) {
             self.warn("Background and motion blurs are not rendered");
         }
+        if style.inner_shadows.iter().any(|s| s.is_enabled) {
+            self.warn("Inner shadows are not rendered");
+        }
         if shadows.is_empty() && blur.is_none() {
             return None;
         }

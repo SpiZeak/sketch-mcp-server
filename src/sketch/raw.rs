@@ -75,6 +75,9 @@ pub struct Layer {
     pub include_background_color_in_instance: bool,
     #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub text_behaviour: Option<i64>,
+    /// Text set along the path of the shape below it.
+    #[serde(default, deserialize_with = "lenient::bool")]
+    pub automatically_draw_on_underlying_path: bool,
     /// Container kind in Sketch 2025+: 0 = group, 1 = frame, 2 = graphic.
     #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub group_behavior: Option<i64>,

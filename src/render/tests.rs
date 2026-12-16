@@ -338,6 +338,46 @@ fn png_render_respects_max_size() {
 }
 
 #[test]
+fn unsupported_effects_are_reported() {
+    let d = load_config(&json!({"document": {"pages": [
+        {"_class": "page", "do_objectID": "P", "layers": [
+            {"_class": "rectangle", "do_objectID": "R", "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+             "style": {"innerShadows": [{"isEnabled": true, "blurRadius": 3, "color": {"alpha": 0.5}}]}},
+            {"_class": "text", "do_objectID": "T", "automaticallyDrawOnUnderlyingPath": true,
+             "frame": {"x": 0, "y": 30, "width": 40, "height": 20}, "attributedString": {"string": "Curved"}}
+        ]}
+    ]}}))
+    .unwrap();
+    let opts = RenderOptions {
+        format: Format::Svg,
+        scale: 1.0,
+        max_size: 100,
+    };
+    let r = render(&d, d.find("P").unwrap(), &opts).unwrap();
+    assert!(
+        r.warnings.iter().any(|w| w.contains("Inner shadows")),
+        "{:?}",
+        r.warnings
+    );
+    assert!(
+        r.warnings.iter().any(|w| w.contains("Text on a path")),
+        "{:?}",
+        r.warnings
+    );
+    assert!(r.svg.contains("Curved"), "text is still drawn");
+
+    let plain = doc();
+    let r = render(&plain, plain.find("A").unwrap(), &opts).unwrap();
+    assert!(
+        !r.warnings
+            .iter()
+            .any(|w| w.contains("Inner shadows") || w.contains("Text on a path")),
+        "{:?}",
+        r.warnings
+    );
+}
+
+#[test]
 fn self_nesting_symbols_terminate() {
     let instance = |id: &str| {
         json!({"_class": "symbolInstance", "do_objectID": id, "symbolID": "S",
