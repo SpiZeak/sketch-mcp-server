@@ -3,12 +3,8 @@
 An MCP server that loads Sketch design files and gives AI tools their structure, styles,
 text and rendered images, for design-to-code workflows.
 
-Version 2 is a Rust rewrite of the original TypeScript server. It keeps the original 17 tool
-names, adds design-token, CSS and component-spec tools, fixes that server's bugs, and renders real PNGs. It reads both
-older files and those of Sketch 2025 and newer (frames, graphics, stacks, variants, colour
-variables); see [Sketch 2025 and newer](#sketch-2025-and-newer). See
-[Migrating from 1.x](#migrating-from-1x) for what changed. The 1.x npm package is no longer
-maintained.
+It reads both older files and those of Sketch 2025 and newer (frames, graphics, stacks,
+variants, colour variables); see [Sketch 2025 and newer](#sketch-2025-and-newer).
 
 ## Why not let the AI read the file?
 
@@ -203,8 +199,10 @@ PNGs are rendered with [resvg](https://github.com/linebender/resvg). The rendere
 - Sketch 2025+ frames (fills, borders, corner radii, smooth corners, per-side borders, clipping), tints on graphics and instances, and stack layout inside instances (wrapping stacks included), laid out again for their size and overrides
 - overrides of visibility, tint, text colour and alignment, and fill and border colours
 
-SVG renders of artboards, frames and symbol masters without a background colour are
-transparent, as in Sketch's own export. PNGs always get an opaque white base.
+`renderNodeAsBase64` returns a PNG image by default, at most 1568 px on the long edge
+(`maxSize`); `scale` raises the pixel density. SVG renders of artboards, frames and symbol
+masters without a background colour are transparent, as in Sketch's own export. PNGs always
+get an opaque white base.
 
 Fonts come from the system, `SKETCH_MCP_FONT_DIRS`, fonts embedded in the document, and fonts
 embedded in the `.sketch` files of its libraries when they sit next to it. Variable fonts get
@@ -242,21 +240,6 @@ The tools report this as follows:
 - **Per-side borders:** borders report `sides` with a thickness per side. Sketch has not
   published this part of the file format; the values are read the way Sketch's plugin API
   (2026.1) describes a border's `sides`: a thickness per side, where 0 turns a side off.
-
-## Migrating from 1.x
-
-- **Install:** the server is a native binary instead of the `sketch-mcp-server` npm package. Replace `"command": "npx", "args": ["sketch-mcp-server"]` with the binary.
-- **Protocol:** uses the official Rust MCP SDK (`rmcp`). Notifications no longer get replies, messages split across reads parse correctly, and tool failures return `isError` results instead of JSON-RPC errors.
-- **Loading:** archives are read in memory, and only their JSON is decompressed. Nothing is extracted to `/tmp`. The TS server extracted every file, fonts included, and never deleted it. The TS server also hung forever while extracting on Node 26, the version tested.
-- **Page order:** pages follow `document.json`, and `meta.json` is read.
-- **`listNodes`:** the filters work. The TS server passed its arguments in the wrong order, so `type` was used as the limit. `nameContains` is now exposed.
-- **`total`:** paginated tools report the number of matches, not the page size.
-- **`getDocumentStructure`:** `maxNodesPerPage` limits the whole page, breadth-first. Truncated pages report real counts. `maxDepth: 0` is honoured, and `groupSimilar` works (it did nothing before). Nodes cut off by the depth limit report `childCount` instead of an empty `children`.
-- **`findNodesByName`:** does the substring search its description always claimed.
-- **Node info:** an explicit opacity or border thickness of 0 is kept (the TS server turned both into 1). Fill and border types are names (`"gradient"`, `"inside"`). Gradients are described. Rectangles use Sketch's per-corner radii instead of a stale `fixedRadius`. Text reports alignment, line height, letter spacing and per-run styles. Instances report their master.
-- **Output size:** results are compact JSON, and whole numbers are written as integers. Oversized results produce an error instead of megabytes of JSON.
-- **`renderNodeAsBase64`:** returns an MCP image block. PNG is the default and is capped at 1568 px on the long edge (`maxSize`); `scale` raises the pixel density.
-- **Removed:** the bespoke REST, upload and SSE endpoints and the test page of `npm start`. `--http` replaces them with the standard Streamable HTTP transport.
 
 ## Performance
 

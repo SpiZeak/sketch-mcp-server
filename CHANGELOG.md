@@ -113,7 +113,7 @@
 
 ### Bug Fixes
 
-* `listNodes` filters, pagination `total`, `getDocumentStructure` truncation counts, `maxDepth: 0` and `groupSimilar`, substring `findNodesByName`, zero opacity and border thickness, corner radii and page order. See "Migrating from 1.x" in the README.
+* `listNodes` filters, pagination `total`, `getDocumentStructure` truncation counts, `maxDepth: 0` and `groupSimilar`, substring `findNodesByName`, zero opacity and border thickness, corner radii and page order.
 * Sketch archives are read in memory instead of being extracted to `/tmp` and left there.
 
 
