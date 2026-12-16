@@ -83,6 +83,34 @@ fn text_reports_its_shared_style() {
         json!({"id": "57000000-0000-4000-8000-000000000001", "name": "Body/Default", "type": "text"})
     );
     assert_eq!(title["text"]["content"], "Hello");
+    // The family, as in CSS, not the PostScript name Sketch stores.
+    assert!(
+        !title["text"]["fontFamily"].as_str().unwrap().contains('-'),
+        "{}",
+        title["text"]
+    );
+}
+
+#[test]
+fn design_tokens_list_the_fonts_in_use() {
+    let d = doc();
+    let v = analysis::design_tokens(&d, Some(TokenKind::Fonts), None);
+    let fonts = v["fonts"].as_array().unwrap();
+    let open_sans = fonts.iter().find(|f| f["family"] == "Open Sans").unwrap();
+    assert!(
+        open_sans["weights"].as_array().unwrap().contains(&json!(400)),
+        "{open_sans}"
+    );
+    assert!(
+        open_sans["fontNames"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("OpenSans-Regular")),
+        "{open_sans}"
+    );
+    assert!(open_sans["uses"].as_u64().unwrap() >= 1);
+    assert!(v.get("swatches").is_none());
+    assert!(analysis::tokens_css(&d, None).starts_with("/* Fonts used: "));
 }
 
 #[test]
@@ -155,7 +183,9 @@ fn design_tokens_list_swatches_and_styles() {
     );
     let text = &all["textStyles"][0];
     assert_eq!(text["name"], "Body/Default");
-    assert_eq!(text["text"]["fontFamily"], "OpenSans-Regular");
+    // The family the PostScript name stands for, as CSS uses it; the stored name stays.
+    assert_eq!(text["text"]["fontFamily"], "Open Sans");
+    assert_eq!(text["text"]["fontName"], "OpenSans-Regular");
     assert_eq!(text["text"]["fontSize"], 14.0);
     assert_eq!(text["text"]["lineHeight"], 20.0);
     assert!(text["text"].get("content").is_none());
@@ -209,7 +239,13 @@ fn renders_frames_instances_tints_and_side_borders() {
 #[test]
 fn node_css_maps_stacks_tokens_and_borders() {
     let d = doc();
-    let v = analysis::node_css(&d, d.find("F0000000-0000-4000-8000-000000000001").unwrap(), 2, 50);
+    let v = analysis::node_css(
+        &d,
+        d.find("F0000000-0000-4000-8000-000000000001").unwrap(),
+        2,
+        50,
+        false,
+    );
     let css = v["css"].as_str().unwrap();
     assert_eq!(v["rules"], 5, "the frame, its three children and the dot in the icon");
     assert_eq!(v["truncated"], false);
@@ -268,7 +304,9 @@ fn design_tokens_as_css() {
     let d = doc();
     let css = analysis::tokens_css(&d, None);
     assert!(
-        css.starts_with(":root {\n  --brand-primary: #002341;\n  --surface-default: #ffffff;\n}\n"),
+        css.starts_with(
+            "/* Fonts used: Open Sans 400 */\n:root {\n  --brand-primary: #002341;\n  --surface-default: #ffffff;\n}\n"
+        ),
         "{css}"
     );
     assert!(css.contains(".text-body-default {\n  font-family: \"Open Sans\";\n  font-size: 14px;\n  color: var(--brand-primary);\n  line-height: 20px;\n}"), "{css}");

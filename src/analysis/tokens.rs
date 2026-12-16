@@ -78,6 +78,8 @@ pub enum TokenKind {
     Swatches,
     TextStyles,
     LayerStyles,
+    /// The font families the document's text uses, with their weights.
+    Fonts,
 }
 
 fn library_field(v: &mut Value, library: Option<&String>) {
@@ -126,6 +128,7 @@ pub fn design_tokens(doc: &Document, kind: Option<TokenKind>, name_contains: Opt
                 library_field(&mut v, s.library.as_ref());
                 if style_kind == StyleKind::Text {
                     let mut text = TextInfo::parse(&None, &style).to_json();
+                    super::css::resolve_font_families(doc, &mut text);
                     if let Some(t) = text.as_object_mut() {
                         t.remove("content");
                     }
@@ -137,6 +140,13 @@ pub fn design_tokens(doc: &Document, kind: Option<TokenKind>, name_contains: Opt
             })
             .collect();
         out.insert(key.into(), Value::Array(styles));
+    }
+    if kind.is_none_or(|k| k == TokenKind::Fonts) {
+        let fonts: Vec<Value> = super::css::used_fonts(doc)
+            .into_iter()
+            .filter(|f| wanted(f["family"].as_str().unwrap_or("")))
+            .collect();
+        out.insert("fonts".into(), Value::Array(fonts));
     }
     let mut v = Value::Object(out);
     name_swatches(doc, &mut v);

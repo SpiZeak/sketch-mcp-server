@@ -60,7 +60,28 @@ const MAX_SYMBOL_DEPTH: usize = 16;
 const MAX_EMITTED_LAYERS: usize = 200_000;
 const MAX_PIXELS: u64 = 64_000_000;
 
+/// Options beyond [`RenderOptions`] that most renders leave at their defaults.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenderExtras {
+    /// Only this part of the node: a rectangle measured from the top-left of what [`render`]
+    /// would show, cut to it. A tall screen can so be seen in full-size slices.
+    pub region: Option<Frame>,
+    /// SVG only: tints become `currentColor` fills and strokes instead of a filter, so CSS
+    /// `color` sets an icon's colour.
+    pub current_color: bool,
+}
+
 pub fn render(doc: &Document, idx: NodeIdx, opts: &RenderOptions) -> Result<Rendered, String> {
+    render_with(doc, idx, opts, &RenderExtras::default())
+}
+
+pub fn render_with(
+    doc: &Document,
+    idx: NodeIdx,
+    opts: &RenderOptions,
+    extras: &RenderExtras,
+) -> Result<Rendered, String> {
+    let region = extras.region;
     let node = doc.node(idx);
     let (view, body_frame) = if doc.is_page(idx) {
         let bbox = page_bounds(doc, idx).ok_or("This page has no visible layers to render")?;
@@ -91,11 +112,34 @@ pub fn render(doc: &Document, idx: NodeIdx, opts: &RenderOptions) -> Result<Rend
             node.id_str().unwrap_or("This node")
         ));
     }
+    let view = match region {
+        None => view,
+        Some(r) => {
+            let x0 = view.x + r.x.max(0.0);
+            let y0 = view.y + r.y.max(0.0);
+            let x1 = (view.x + r.x + r.width).min(view.x + view.width);
+            let y1 = (view.y + r.y + r.height).min(view.y + view.height);
+            if !(x1 > x0 && y1 > y0) {
+                return Err(format!(
+                    "The region lies outside the node, which is {} x {}",
+                    n(view.width),
+                    n(view.height)
+                ));
+            }
+            Frame {
+                x: x0,
+                y: y0,
+                width: x1 - x0,
+                height: y1 - y0,
+            }
+        }
+    };
 
     let fonts = (opts.format == Format::Png).then(|| fonts::document_fonts(doc));
     let mut ctx = Ctx {
         doc,
         embed_images: opts.format == Format::Png,
+        current_color: extras.current_color && opts.format == Format::Svg,
         raster_scale: (opts.format == Format::Png).then(|| raster_scale(view.width, view.height, opts)),
         resampled: HashMap::new(),
         defs: String::new(),
@@ -314,6 +358,8 @@ fn transform_attr(frame: Frame, layer: &Layer) -> String {
 struct Ctx<'a> {
     doc: &'a Document,
     embed_images: bool,
+    /// Tints as `currentColor` instead of a filter (SVG for code).
+    current_color: bool,
     /// Pixels per unit of the PNG being rendered; `None` for SVG output.
     raster_scale: Option<f64>,
     /// Resampled images by (archive reference, width, height), for this render.
@@ -491,7 +537,7 @@ impl Ctx<'_> {
                 self.paint(&d, rule, &style, local, closed, &mut body);
             }
             "text" => self.emit_text(idx, local, &style, ov, &mut body),
-            "bitmap" => self.emit_bitmap(idx, local, &mut body),
+            "bitmap" => self.emit_bitmap(idx, local, ov, &mut body),
             "symbolInstance" => self.emit_instance(idx, local, ov, &mut body),
             _ => self.emit_children(idx, (original.width, original.height), (w, h), ov, &mut body),
         }
@@ -528,7 +574,9 @@ impl Ctx<'_> {
         } else {
             Vec::new()
         };
-        let mut clip: Option<String> = None;
+        // The mask in effect for the siblings above a mask layer: a clip path for an outline
+        // mask, an SVG mask for an alpha mask.
+        let mut clip: Option<(String, bool)> = None;
         for (slot, &c) in doc.node(parent).children.iter().enumerate() {
             let node = doc.node(c);
             if node.layer.should_break_mask_chain {
@@ -542,13 +590,27 @@ impl Ctx<'_> {
             let mut s = String::new();
             self.emit(c, frame, ov, false, &mut s);
             match &clip {
-                Some(id) if !s.is_empty() => {
+                Some((id, false)) if !s.is_empty() => {
                     let _ = write!(out, r#"<g clip-path="url(#{id})">{s}</g>"#);
+                }
+                Some((id, true)) if !s.is_empty() => {
+                    let _ = write!(out, r#"<g mask="url(#{id})">{s}</g>"#);
                 }
                 _ => out.push_str(&s),
             }
             if node.layer.has_clipping_mask && self.is_visible(c, ov) {
-                clip = Some(self.mask_clip(c, frame));
+                clip = Some(if node.layer.clipping_mask_mode == Some(1) {
+                    // An alpha mask lets the layers above show through as much as the mask
+                    // layer itself is opaque, gradients included.
+                    let id = self.id("m");
+                    let _ = write!(
+                        self.defs,
+                        r#"<mask id="{id}" mask-type="alpha" maskUnits="userSpaceOnUse" x="-1000000" y="-1000000" width="2000000" height="2000000">{s}</mask>"#
+                    );
+                    (id, true)
+                } else {
+                    (self.mask_clip(c, frame), false)
+                });
             }
         }
     }
@@ -698,14 +760,19 @@ impl Ctx<'_> {
         (d, if evenodd { "evenodd" } else { "nonzero" })
     }
 
-    fn emit_bitmap(&mut self, idx: NodeIdx, f: Frame, out: &mut String) {
-        let image: Value = self
-            .doc
-            .node(idx)
-            .layer
-            .image
-            .as_ref()
-            .and_then(|r| serde_json::from_str(r.get()).ok())
+    fn emit_bitmap(&mut self, idx: NodeIdx, f: Frame, ov: &Overrides, out: &mut String) {
+        let node = self.doc.node(idx);
+        // An instance can replace the image (`<layer id>_image`).
+        let image: Value = node
+            .id_str()
+            .and_then(|id| ov.get(id, "image"))
+            .cloned()
+            .or_else(|| {
+                node.layer
+                    .image
+                    .as_ref()
+                    .and_then(|r| serde_json::from_str(r.get()).ok())
+            })
             .unwrap_or(Value::Null);
         match self.image_element(&image, f.width, f.height, "none") {
             Some(img) => out.push_str(&img),

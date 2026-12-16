@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use sketch_mcp_server::analysis::{self, DocumentStructureOptions, GroupBy};
+use sketch_mcp_server::analysis::{self, DocumentStructureOptions, GroupBy, StructureOptions};
 use sketch_mcp_server::render::{self, Format, RenderOptions};
 use sketch_mcp_server::sketch::document::Document;
 use sketch_mcp_server::sketch::loader;
@@ -55,8 +55,11 @@ fn every_node_produces_info_and_position() {
 fn structure_summary_and_symbol_queries() {
     let doc = fixture();
     let opts = DocumentStructureOptions {
-        max_nodes_per_page: 200,
-        max_depth: 3,
+        structure: StructureOptions {
+            max_nodes: 200,
+            max_depth: 3,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let structure = analysis::document_structure(&doc, &opts);
@@ -100,7 +103,7 @@ fn list_and_find_are_consistent() {
     for n in texts["nodes"].as_array().unwrap() {
         assert_eq!(n["type"], "text");
         let name = n["name"].as_str().unwrap();
-        let found = analysis::find_nodes_by_name(&doc, name, true, 100);
+        let found = analysis::find_nodes_by_name(&doc, name, true, 100, 0);
         assert!(found["nodes"].as_array().unwrap().iter().any(|f| f["id"] == n["id"]));
     }
 }

@@ -123,6 +123,33 @@ pub struct Layer {
     /// Sketch resizing bitmask; a cleared bit pins that edge/dimension. 63 = fully flexible.
     #[serde(default, deserialize_with = "lenient::opt_i64")]
     pub resizing_constraint: Option<i64>,
+    /// On a mask (`hasClippingMask`): 0 masks by the layer's outline, 1 by its alpha.
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pub clipping_mask_mode: Option<i64>,
+    /// An artboard's or frame's layout grid (`layoutGrid`: columns and gutters).
+    #[serde(default)]
+    pub layout: Raw,
+    /// An artboard's or frame's square grid (`simpleGrid`).
+    #[serde(default)]
+    pub grid: Raw,
+    /// A prototype link to another screen (`MSImmutableFlowConnection`).
+    #[serde(default)]
+    pub flow: Raw,
+    /// The screen a prototype starts on.
+    #[serde(default, deserialize_with = "lenient::bool")]
+    pub is_flow_home: bool,
+    /// Stays in place while the prototype scrolls (a sticky header or bar).
+    #[serde(default, deserialize_with = "lenient::bool")]
+    pub is_fixed_to_viewport: bool,
+    /// A screen's prototype scrolling setting, as Sketch stores it.
+    #[serde(default, deserialize_with = "lenient::opt_i64")]
+    pub prototype_scrolling: Option<i64>,
+    /// The device size a screen is previewed at (`MSImmutablePrototypeViewport`).
+    #[serde(default)]
+    pub prototype_viewport: Raw,
+    /// Export presets: `exportFormats` with format, scale and file name suffix.
+    #[serde(default)]
+    pub export_options: Raw,
 
     #[serde(default)]
     pub style: Raw,

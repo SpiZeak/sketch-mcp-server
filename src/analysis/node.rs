@@ -83,6 +83,26 @@ fn image_json(doc: &Document, idx: NodeIdx) -> Value {
     v
 }
 
+/// A layer's export presets, as `[{"format": "png", "scale": 2, "suffix": "@2x"}]`.
+pub(crate) fn export_formats(layer: &crate::sketch::raw::Layer) -> Option<Value> {
+    let options: Value = style::parse_raw(&layer.export_options);
+    let formats: Vec<Value> = options["exportFormats"]
+        .as_array()?
+        .iter()
+        .map(|f| {
+            let mut e = json!({"format": f["fileFormat"], "scale": f["scale"]});
+            if let Some(s) = f["name"].as_str().filter(|s| !s.is_empty()) {
+                e["suffix"] = json!(s);
+            }
+            if let Some(size) = f["absoluteSize"].as_f64().filter(|s| *s > 0.0) {
+                e["size"] = json!(size);
+            }
+            e
+        })
+        .collect();
+    (!formats.is_empty()).then(|| Value::Array(formats))
+}
+
 pub(super) fn overrides_json(doc: &Document, idx: NodeIdx) -> Value {
     Value::Array(
         style::parse_overrides(&doc.node(idx).layer.override_values)
@@ -133,6 +153,72 @@ fn symbol_json(doc: &Document, idx: NodeIdx) -> Value {
     }
 }
 
+/// A layout grid's columns and gutters, and a square grid's size, when they are turned on.
+fn grid_fields(layer: &crate::sketch::raw::Layer, v: &mut Value) {
+    let layout: Value = style::parse_raw(&layer.layout);
+    if layout["isEnabled"].as_bool() == Some(true) {
+        let mut g = json!({
+            "columns": layout["numberOfColumns"],
+            "columnWidth": layout["columnWidth"],
+            "gutterWidth": layout["gutterWidth"],
+            "offset": layout["horizontalOffset"],
+            "totalWidth": layout["totalWidth"],
+            "guttersOutside": layout["guttersOutside"],
+        });
+        if layout["drawHorizontal"].as_bool() == Some(true) {
+            g["rowGutterHeight"] = layout["gutterHeight"].clone();
+            g["rowHeightMultiplication"] = layout["rowHeightMultiplication"].clone();
+        }
+        v["layoutGrid"] = g;
+    }
+    let grid: Value = style::parse_raw(&layer.grid);
+    if grid["isEnabled"].as_bool() == Some(true) {
+        v["grid"] = json!({"size": grid["gridSize"], "thickLinesEvery": grid["thickGridTimes"]});
+    }
+}
+
+/// Prototype data: a link to another screen, the start screen, layers fixed while the screen
+/// scrolls, and a screen's preview size and scrolling setting.
+fn prototype_fields(doc: &Document, idx: NodeIdx, v: &mut Value) {
+    let layer = &doc.node(idx).layer;
+    let mut p = Map::new();
+    let flow: Value = style::parse_raw(&layer.flow);
+    if let Some(dest) = flow["destinationArtboardID"].as_str() {
+        let mut link = json!({"animationType": flow["animationType"]});
+        if dest == "back" {
+            link["back"] = json!(true);
+        } else if !dest.is_empty() {
+            link["destinationId"] = json!(dest);
+            if let Some(d) = doc.find(dest) {
+                link["destinationName"] = json!(doc.node(d).name());
+            }
+        }
+        if flow["maintainScrollPosition"].as_bool() == Some(true) {
+            link["maintainScrollPosition"] = json!(true);
+        }
+        p.insert("link".into(), link);
+    }
+    if layer.is_flow_home {
+        p.insert("flowStart".into(), json!(true));
+    }
+    if layer.is_fixed_to_viewport {
+        p.insert("fixedToViewport".into(), json!(true));
+    }
+    let viewport: Value = style::parse_raw(&layer.prototype_viewport);
+    if let Some((w, h)) = viewport["size"].as_str().and_then(crate::sketch::raw::parse_point) {
+        p.insert(
+            "viewport".into(),
+            json!({"name": viewport["name"], "width": w, "height": h}),
+        );
+    }
+    if let Some(scrolling) = layer.prototype_scrolling.filter(|s| *s != 0) {
+        p.insert("scrolling".into(), json!(scrolling));
+    }
+    if !p.is_empty() {
+        v["prototype"] = Value::Object(p);
+    }
+}
+
 pub fn node_style(doc: &Document, idx: NodeIdx) -> Style {
     style::parse_raw(&doc.node(idx).layer.style)
 }
@@ -165,9 +251,16 @@ pub fn node_info(doc: &Document, idx: NodeIdx) -> Value {
     });
     if node.layer.has_clipping_mask {
         v["isMask"] = json!(true);
+        if node.layer.clipping_mask_mode == Some(1) {
+            v["maskMode"] = json!("alpha");
+        }
     }
     match class {
-        "text" => v["text"] = TextInfo::parse(&node.layer.attributed_string, &style).to_json(),
+        "text" => {
+            let mut text = TextInfo::parse(&node.layer.attributed_string, &style).to_json();
+            super::css::resolve_font_families(doc, &mut text);
+            v["text"] = text;
+        }
         c if is_shape(c) => v["shape"] = shape_json(doc, idx),
         "bitmap" => v["image"] = image_json(doc, idx),
         "symbolInstance" => v["symbol"] = symbol_json(doc, idx),
@@ -178,11 +271,16 @@ pub fn node_info(doc: &Document, idx: NodeIdx) -> Value {
         v["backgroundColor"] = bg.to_json();
     }
     layout::layout_fields(doc, idx, &mut v);
+    grid_fields(&node.layer, &mut v);
+    prototype_fields(doc, idx, &mut v);
+    if let Some(exports) = export_formats(&node.layer) {
+        v["exportFormats"] = exports;
+    }
     if let Some(shared) = tokens::shared_style_json(doc, idx) {
         v["sharedStyle"] = shared;
     }
     if is_container(class) || doc.is_page(idx) {
-        v["children"] = Value::Array(node.children.iter().map(|&c| id_value(doc, c)).collect());
+        v["children"] = Value::Array(node.children.iter().rev().map(|&c| id_value(doc, c)).collect());
     }
     tokens::name_swatches(doc, &mut v);
     v

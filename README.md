@@ -91,7 +91,8 @@ sketch-mcp-server --http 127.0.0.1:3000   # endpoint: http://127.0.0.1:3000/mcp
 Only `localhost`, `127.0.0.1` and `::1` Host headers are accepted, which blocks DNS
 rebinding. Add `--allow-host NAME` to accept others. Each HTTP session has its own loaded
 document. `loadSketchByPath` can read any file the server process can, so don't expose
-the HTTP endpoint to untrusted networks.
+the HTTP endpoint to untrusted networks. `exportAssets`, which writes files, is turned off
+over HTTP.
 
 | Environment variable | Meaning |
 |---|---|
@@ -109,6 +110,7 @@ Once the server is added, ask in plain language and the AI picks the tools:
 - "Build the Checkout frame in React with CSS modules, using the design tokens as CSS variables."
 - "Write a spec for the Button component's variants."
 - "Render the Checkout frame and compare it with the page you built."
+- "Export the homepage's images to ./public/assets."
 
 ## Tools
 
@@ -118,19 +120,24 @@ Once the server is added, ask in plain language and the AI picks the tools:
 | `loadSketchByConfig` | Load `{"document": {"pages": [...]}}` from the call itself |
 | `listPages` | Pages with layer counts |
 | `getNodesSummary` | Counts and samples grouped by type, style, position or size |
-| `getDocumentStructure` | Hierarchy of every page, limited by depth and node budget; field filters, summary mode, grouping |
-| `getPageStructure` | Hierarchy below one page or node |
+| `getDocumentStructure` | Hierarchy of every page, limited by depth and node budget; field filters, summary mode, grouping, text and expanded instances |
+| `getPageStructure` | Hierarchy below one page or node, limited by depth and node budget (`maxNodes`, default 500). `includeText` adds the text of text layers and `expandInstances` the layers inside components, with their overrides, so a screen's content reads in one call |
 | `listNodes` / `listNodesByPage` | Filter by type (a Sketch class, or a kind such as `frame` or `graphic`) and name, paginated, with the true `total` |
-| `findNodesByName` | Case-insensitive substring search (or `exact`), with each match's layer path |
-| `getNodeInfo` / `getMultipleNodeInfo` | Full details: frame, opacity, fills (including gradients), borders, shadows, blur, text runs and fonts, corner radii, symbol data, children; kind, stack layout, sizing, shared style, variant and colour variable names |
+| `findNodesByName` | Case-insensitive substring search (or `exact`), with each match's layer path; paginated |
+| `findNodesByText` | Text layers by the text they show, also inside instances after overrides (a button label), with the instance a hit is in; paginated |
+| `getNodeInfo` / `getMultipleNodeInfo` | Full details: frame, opacity, fills (including gradients), borders, shadows, blur, text runs and fonts (the family, plus the stored `fontName`), corner radii, symbol data, children; kind, stack layout, sizing, clipping, shared style, variant and colour variable names; layout grids, export presets, alpha masks, and prototype links, start screens, fixed layers and preview sizes |
 | `getNodePosition` | Position relative to the parent and on the page |
 | `getSymbolMasters` / `getSymbolInstances` | Paginated; library symbols are included with their variant properties, and instances can be filtered by `symbolID` |
 | `getSymbolMasterBySymbolID` | A master, local or from a library |
 | `getSymbolInstanceStyles` | An instance's style, overrides and its master's style |
-| `getDesignTokens` | Colour variables and shared text and layer styles of the document and its libraries, filtered by type and name; as JSON, or as CSS custom properties and classes (`format: "css"`) |
-| `getNodeCss` | CSS for a node and its descendants: stacks as flexbox, sizing, fills, borders, radii, shadows, text, colour variables as `var(--name)` |
-| `getComponentSpec` | A variant set's properties and values, the CSS all variants share, and per variant only what differs |
-| `renderNodeAsBase64` | PNG image (default) or SVG of any frame, artboard, group, symbol, layer, or a whole page |
+| `getDesignTokens` | Colour variables, shared text and layer styles, and the font families and weights the text uses (`type: "fonts"`), from the document and its libraries, filtered by type and name; as JSON, or as CSS custom properties and classes (`format: "css"`) |
+| `getNodeCss` | CSS for a node and its descendants in reading order: stacks as flexbox, sizing, fills, borders, radii, shadows, text, colour variables as `var(--name)`; `expandInstances` includes the layers inside components |
+| `getComponentSpec` | A variant set's properties and values, the CSS all variants share, and per variant only what differs; a symbol outside any variant set gives a `standalone` spec |
+| `renderNodeAsBase64` | PNG image (default) or SVG of any frame, artboard, group, symbol, layer, or a whole page; `region` shows part of a tall screen at full size, and `currentColor` gives SVG icons whose colour CSS sets |
+| `exportAssets` | Writes the images to a folder exactly as stored (bitmaps, image fills and overrides, deduplicated, at their original size and format) and renders layers with export presets as PNG or SVG; keeps existing files unless `overwrite` is set |
+
+Children are listed in Sketch's layer-list order: the topmost layer first, which is also the
+order of a stack's items and of reading.
 
 The server also sends MCP clients a short recommended workflow in its `instructions`.
 
@@ -165,11 +172,14 @@ Start broad and narrow down, rather than dumping the whole document:
 | Overall structure | `getNodesSummary` |
 | Page hierarchy | `getDocumentStructure` with `fields` / `maxDepth` |
 | Finding specific nodes | `findNodesByName`, `listNodes` with `type` / `nameContains` |
+| Finding a layer by what it says | `findNodesByText` |
+| Reading a screen's content | `getPageStructure` with `expandInstances` and `includeText` (and `fields: ["name", "text"]` to keep it short) |
 | Full node details | `getMultipleNodeInfo` |
 | Components | `getSymbolMasters`, `getSymbolInstanceStyles` |
-| Colours and type styles | `getDesignTokens` (`format: "css"` for a stylesheet) |
-| Implementing a screen | `getNodeCss` on the frame, `getComponentSpec` for each component it uses |
-| Visual confirmation | `renderNodeAsBase64` |
+| Colours, type styles and web fonts | `getDesignTokens` (`format: "css"` for a stylesheet, `type: "fonts"` for families and weights) |
+| Implementing a screen | `getNodeCss` on the frame (with `expandInstances`), `getComponentSpec` for each component it uses |
+| Images and icons for the build | `exportAssets` into the project; `renderNodeAsBase64` with `format: "svg"` and `currentColor` for icons |
+| Visual confirmation | `renderNodeAsBase64`, with `region` for slices of a tall screen |
 
 ## Troubleshooting
 
@@ -178,9 +188,9 @@ Start broad and narrow down, rather than dumping the whole document:
   and check that it runs with `sketch-mcp-server --version`.
 - **Text renders in the wrong font.** The font is not installed. Install it, or point
   `SKETCH_MCP_FONT_DIRS` at a folder that has it.
-- **A result is "over the response limit".** Narrow the request with `fields`, `maxDepth`,
-  `summaryMode` or a `pageId`, page through lists with `limit` and `offset`, or raise
-  `SKETCH_MCP_MAX_RESPONSE_BYTES`.
+- **A result is "over the response limit".** The error names the tool's own options that
+  shrink it: `fields`, `maxDepth`, `maxNodes` or `summaryMode` for structures, `limit` and
+  `offset` for lists. Or raise `SKETCH_MCP_MAX_RESPONSE_BYTES`.
 - **macOS refuses to run the binary.** Run `xattr -d com.apple.quarantine sketch-mcp-server`
   once.
 
@@ -192,10 +202,10 @@ PNGs are rendered with [resvg](https://github.com/linebender/resvg). The rendere
   are approximated)
 - solid, linear and radial fills, plus image fills
 - inside, centre and outside borders, with dashes
-- drop shadows and gaussian blur, and clipping masks
+- drop shadows and gaussian blur, and masks by outline or by alpha (gradient fades)
 - embedded bitmaps in PNG, JPEG, GIF or WebP
 - styled text runs, with wrapping for fixed-width text, including CJK
-- symbol instances, with text and nested-symbol overrides, instance `scale`, and resizing constraints
+- symbol instances, with text, image and nested-symbol overrides, instance `scale`, and resizing constraints
 - Sketch 2025+ frames (fills, borders, corner radii, smooth corners, per-side borders, clipping), tints on graphics and instances, and stack layout inside instances (wrapping stacks included), laid out again for their size and overrides
 - overrides of visibility, tint, text colour and alignment, and fill and border colours
 

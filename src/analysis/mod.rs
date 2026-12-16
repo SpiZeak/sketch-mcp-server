@@ -1,5 +1,6 @@
 //! Read-only queries over a loaded [`Document`], producing the JSON returned by tools.
 
+pub(crate) mod content;
 mod css;
 mod layout;
 mod node;
@@ -12,10 +13,11 @@ use serde_json::{Value, json};
 
 use crate::sketch::document::{Document, NodeIdx};
 
+pub use content::find_nodes_by_text;
 pub use css::{component_spec, css_name, node_css, tokens_css};
 pub use layout::clips_content;
 pub use node::{background_color, corner_radii, multiple_node_info, node_info, node_position, node_style};
-pub use structure::{DocumentStructureOptions, document_structure, page_structure};
+pub use structure::{DocumentStructureOptions, StructureOptions, document_structure, page_structure};
 pub use summary::{GroupBy, nodes_summary};
 pub use symbols::{symbol_instance_styles, symbol_instances, symbol_master_by_symbol_id, symbol_masters};
 pub use tokens::{TokenKind, design_tokens};
@@ -86,7 +88,7 @@ pub fn list_pages(doc: &Document) -> Value {
     Value::Array(doc.pages.iter().map(|&p| page_json(doc, p)).collect())
 }
 
-pub fn find_nodes_by_name(doc: &Document, name: &str, exact: bool, limit: usize) -> Value {
+pub fn find_nodes_by_name(doc: &Document, name: &str, exact: bool, limit: usize, offset: usize) -> Value {
     let query = name.to_lowercase();
     let hits: Vec<NodeIdx> = doc
         .page_nodes()
@@ -101,6 +103,7 @@ pub fn find_nodes_by_name(doc: &Document, name: &str, exact: bool, limit: usize)
         .collect();
     let nodes: Vec<Value> = hits
         .iter()
+        .skip(offset)
         .take(limit)
         .map(|&i| {
             let mut v = brief(doc, i);
@@ -108,7 +111,7 @@ pub fn find_nodes_by_name(doc: &Document, name: &str, exact: bool, limit: usize)
             v
         })
         .collect();
-    json!({"nodes": nodes, "total": hits.len()})
+    json!({"nodes": nodes, "total": hits.len(), "limit": limit, "offset": offset})
 }
 
 fn paginate(
@@ -203,20 +206,33 @@ mod tests {
     #[test]
     fn find_by_name_is_case_insensitive_substring_unless_exact() {
         let d = doc();
-        assert_eq!(find_nodes_by_name(&d, "butt", false, 10)["total"], 2);
-        assert_eq!(find_nodes_by_name(&d, "butt", true, 10)["total"], 0);
-        let v = find_nodes_by_name(&d, "Title", true, 10);
+        assert_eq!(find_nodes_by_name(&d, "butt", false, 10, 0)["total"], 2);
+        assert_eq!(find_nodes_by_name(&d, "butt", true, 10, 0)["total"], 0);
+        let v = find_nodes_by_name(&d, "Title", true, 10, 0);
         assert_eq!(v["nodes"][0]["path"], "Screen / Title");
     }
 
     #[test]
     fn page_structure_reports_child_count_at_depth_limit() {
         let d = doc();
-        let v = page_structure(&d, d.find("P1").unwrap(), false, 1);
-        let artboard = &v["children"][0];
+        let opts = |max_depth| StructureOptions {
+            max_depth,
+            max_nodes: 500,
+            ..Default::default()
+        };
+        let v = page_structure(&d, d.find("P1").unwrap(), &opts(1));
+        // Layer-list order: the topmost layer (last in Sketch's array) first.
+        let ids: Vec<&str> = v["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["M1", "A1"]);
+        let artboard = &v["children"][1];
         assert!(artboard.get("children").is_none());
         assert_eq!(artboard["childCount"], 4);
-        let v = page_structure(&d, d.find("P1").unwrap(), false, 0);
+        let v = page_structure(&d, d.find("P1").unwrap(), &opts(0));
         assert_eq!(v["childCount"], 2);
     }
 
@@ -224,8 +240,11 @@ mod tests {
     fn document_structure_budget_reports_real_totals() {
         let d = doc();
         let opts = DocumentStructureOptions {
-            max_nodes_per_page: 3,
-            max_depth: 3,
+            structure: StructureOptions {
+                max_nodes: 3,
+                max_depth: 3,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let v = document_structure(&d, &opts);
@@ -241,18 +260,123 @@ mod tests {
     fn document_structure_field_filters_and_grouping() {
         let d = doc();
         let opts = DocumentStructureOptions {
-            max_nodes_per_page: 200,
-            max_depth: 3,
-            fields: Some(vec!["name".into(), "children".into()]),
-            group_similar: true,
+            structure: StructureOptions {
+                max_nodes: 200,
+                max_depth: 3,
+                // `children` is kept without being listed.
+                fields: Some(vec!["name".into()]),
+                group_similar: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let v = document_structure(&d, &opts);
-        let screen = &v["pages"][0]["children"][0];
+        let screen = v["pages"][0]["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "Screen")
+            .unwrap();
         assert!(screen.get("id").is_none());
         let kids = screen["children"].as_array().unwrap();
         assert_eq!(kids.len(), 3, "the two identical Buttons collapse");
         assert_eq!(kids[1]["count"], 2);
+    }
+
+    #[test]
+    fn find_by_name_pages_with_offset() {
+        let d = doc();
+        let first = find_nodes_by_name(&d, "butt", false, 1, 0);
+        let second = find_nodes_by_name(&d, "butt", false, 1, 1);
+        assert_eq!(first["total"], 2);
+        assert_ne!(first["nodes"][0]["id"], second["nodes"][0]["id"]);
+        assert_eq!(
+            find_nodes_by_name(&d, "butt", false, 1, 2)["nodes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn page_structure_budget_and_fields() {
+        let d = doc();
+        let opts = StructureOptions {
+            max_depth: 5,
+            max_nodes: 2,
+            ..Default::default()
+        };
+        let v = page_structure(&d, d.find("P1").unwrap(), &opts);
+        assert_eq!(v["truncated"], true);
+        assert_eq!(v["nodesReturned"], 2);
+        assert_eq!(v["nodesWithinMaxDepth"], 6);
+        // Naming position in `fields` includes it; children stay.
+        let opts = StructureOptions {
+            max_depth: 5,
+            max_nodes: 100,
+            fields: Some(vec!["name".into(), "position".into()]),
+            ..Default::default()
+        };
+        let v = page_structure(&d, d.find("A1").unwrap(), &opts);
+        let title = v["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "Title")
+            .unwrap();
+        assert_eq!(title["position"]["x"], 10.0);
+        assert!(title.get("id").is_none());
+    }
+
+    #[test]
+    fn node_info_reports_grids_prototypes_exports_and_mask_mode() {
+        let d = load_config(&json!({"document": {"pages": [
+            {"_class": "page", "do_objectID": "P", "layers": [
+                {"_class": "artboard", "do_objectID": "A", "name": "Home", "isFlowHome": true,
+                 "frame": {"x": 0, "y": 0, "width": 390, "height": 2000},
+                 "prototypeScrolling": 2,
+                 "prototypeViewport": {"_class": "MSImmutablePrototypeViewport", "name": "Custom", "size": "{390, 844}"},
+                 "layout": {"_class": "layoutGrid", "isEnabled": true, "numberOfColumns": 4, "columnWidth": 77.5,
+                            "gutterWidth": 16, "horizontalOffset": 16, "totalWidth": 358, "guttersOutside": false},
+                 "layers": [
+                    {"_class": "rectangle", "do_objectID": "Bar", "name": "Bar", "isFixedToViewport": true,
+                     "frame": {"x": 0, "y": 0, "width": 390, "height": 60},
+                     "flow": {"_class": "MSImmutableFlowConnection", "destinationArtboardID": "B", "animationType": 0},
+                     "exportOptions": {"exportFormats": [{"fileFormat": "png", "scale": 2, "name": "@2x"}]}},
+                    {"_class": "rectangle", "do_objectID": "Mask", "name": "Fade", "hasClippingMask": true, "clippingMaskMode": 1,
+                     "frame": {"x": 0, "y": 0, "width": 10, "height": 10}}
+                 ]},
+                {"_class": "artboard", "do_objectID": "B", "name": "Detail", "frame": {"x": 500, "y": 0, "width": 390, "height": 844}}
+            ]}
+        ]}}))
+        .unwrap();
+        let home = node_info(&d, d.find("A").unwrap());
+        assert_eq!(home["layoutGrid"]["columns"], 4);
+        assert_eq!(home["layoutGrid"]["gutterWidth"], 16);
+        assert_eq!(home["prototype"]["flowStart"], true);
+        assert_eq!(
+            home["prototype"]["viewport"],
+            json!({"name": "Custom", "width": 390.0, "height": 844.0})
+        );
+        assert_eq!(home["prototype"]["scrolling"], 2);
+        let bar = node_info(&d, d.find("Bar").unwrap());
+        assert_eq!(bar["prototype"]["fixedToViewport"], true);
+        assert_eq!(bar["prototype"]["link"]["destinationName"], "Detail");
+        assert_eq!(
+            bar["exportFormats"],
+            json!([{"format": "png", "scale": 2, "suffix": "@2x"}])
+        );
+        assert_eq!(node_info(&d, d.find("Mask").unwrap())["maskMode"], "alpha");
+        let css = node_css(&d, d.find("A").unwrap(), 2, 10, false)["css"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            css.contains("layout grid: 4 columns of 77.5px, 16px gutters, 16px margins"),
+            "{css}"
+        );
+        assert!(css.contains("position: fixed or sticky"), "{css}");
     }
 
     #[test]

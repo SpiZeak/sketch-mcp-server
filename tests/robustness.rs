@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use sketch_mcp_server::analysis::{self, DocumentStructureOptions, GroupBy};
+use sketch_mcp_server::analysis::{self, DocumentStructureOptions, GroupBy, StructureOptions};
 use sketch_mcp_server::render::{self, Format, RenderOptions};
 use sketch_mcp_server::sketch::document::Document;
 use sketch_mcp_server::sketch::loader;
@@ -112,11 +112,17 @@ fn exercise(doc: &Document) {
     let _ = analysis::document_structure(
         doc,
         &DocumentStructureOptions {
-            max_nodes_per_page: 50,
-            max_depth: 4,
+            structure: StructureOptions {
+                max_nodes: 50,
+                max_depth: 4,
+                include_text: true,
+                expand_instances: true,
+                ..Default::default()
+            },
             ..Default::default()
         },
     );
+    let _ = analysis::find_nodes_by_text(doc, "a", None, 10, 0);
     let _ = analysis::list_nodes(doc, Some("frame"), Some("a"), 10, 0);
     let _ = analysis::design_tokens(doc, None, None);
     let _ = analysis::tokens_css(doc, None);
@@ -145,7 +151,8 @@ fn exercise(doc: &Document) {
         ..svg
     };
     for &page in &doc.pages {
-        let _ = analysis::node_css(doc, page, 3, 100);
+        let _ = analysis::node_css(doc, page, 3, 100, false);
+        let _ = analysis::node_css(doc, page, 3, 100, true);
         let _ = render::render(doc, page, &svg);
         for &child in &doc.node(page).children {
             let _ = analysis::node_position(doc, child);

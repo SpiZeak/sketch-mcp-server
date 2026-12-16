@@ -118,7 +118,7 @@ async fn serve_http(addr: SocketAddr, extra_hosts: Vec<String>) -> Result<()> {
     }
     // Each HTTP session gets its own server, so sessions never see each other's documents.
     let service: StreamableHttpService<SketchServer, LocalSessionManager> =
-        StreamableHttpService::new(|| Ok(SketchServer::new()), Arc::default(), config);
+        StreamableHttpService::new(|| Ok(SketchServer::new().without_file_writes()), Arc::default(), config);
     let router = axum::Router::new().route_service("/mcp", service);
     let listener = tokio::net::TcpListener::bind(addr)
         .await

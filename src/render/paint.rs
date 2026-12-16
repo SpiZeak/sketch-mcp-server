@@ -318,6 +318,17 @@ impl Ctx<'_> {
     /// its own coverage, as Sketch tints do. The filter region allows for content that
     /// spills outside the frame `f`.
     pub(super) fn tinted(&mut self, body: &str, color: Color, opacity: f64, f: Frame) -> String {
+        if self.current_color {
+            // A tint paints everything in one colour, keeping each part's own opacity: the
+            // same as solid fills and strokes in `currentColor`.
+            let body = current_color(body);
+            let alpha = (color.alpha * opacity).clamp(0.0, 1.0);
+            return if alpha < 1.0 {
+                format!(r#"<g opacity="{}">{body}</g>"#, n(alpha))
+            } else {
+                body
+            };
+        }
         let id = self.id("t");
         let (w, h) = (f.width.max(1.0), f.height.max(1.0));
         let _ = write!(
@@ -348,4 +359,28 @@ pub(super) fn solid_rect(f: Frame, c: &Color) -> String {
     }
     s.push_str("/>");
     s
+}
+
+/// `body` with every solid `fill` and `stroke` colour (`#rrggbb`) set to `currentColor`.
+fn current_color(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(i) = rest.find("=\"#") {
+        let attr_start = rest[..i].rfind(' ').map_or(0, |s| s + 1);
+        let attr = &rest[attr_start..i];
+        let value_end = rest[i + 2..].find('"').map(|e| i + 2 + e);
+        match value_end {
+            Some(end) if matches!(attr, "fill" | "stroke") => {
+                out.push_str(&rest[..i]);
+                out.push_str("=\"currentColor\"");
+                rest = &rest[end + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..i + 3]);
+                rest = &rest[i + 3..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }

@@ -10,8 +10,9 @@ use std::fmt::Write;
 
 use serde_json::{Map, Value, json};
 
+use super::content::ShownNode;
 use super::{QueryResult, id_value, tokens};
-use crate::render::fonts::{document_fonts, family_candidates, resolve_font};
+use crate::render::fonts::{FontFace, document_fonts, family_candidates, resolve_font};
 use crate::sketch::document::{Document, NodeIdx, is_shape};
 use crate::sketch::raw::{FlexItem, GroupLayout, parse_point};
 use crate::sketch::style::{self, Color, Fill, Gradient, Style, TextInfo, TextRun};
@@ -352,6 +353,20 @@ pub fn layer_rule(doc: &Document, idx: NodeIdx, root: bool) -> Rule {
     if !transform.is_empty() {
         r.set("transform", transform.join(" "));
     }
+    if layer.is_fixed_to_viewport {
+        r.note("fixed to the viewport in prototypes: position: fixed or sticky");
+    }
+    let grid: Value = style::parse_raw(&layer.layout);
+    if grid["isEnabled"].as_bool() == Some(true) {
+        let n = |k: &str| grid[k].as_f64().map(num).unwrap_or_default();
+        r.note(format!(
+            "layout grid: {} columns of {}px, {}px gutters, {}px margins",
+            n("numberOfColumns"),
+            n("columnWidth"),
+            n("gutterWidth"),
+            n("horizontalOffset")
+        ));
+    }
     if layer.has_clipping_mask {
         r.note("mask: clips the layers above it");
     }
@@ -472,19 +487,117 @@ fn shadows(doc: &Document, style: &Style, text: bool, r: &mut Rule) {
     }
 }
 
-/// `font-family`, `font-weight` and `font-style` for a run. The family is the installed or
-/// embedded font's own family when one matches the PostScript name (a variable font's
+/// The family, weight and style a PostScript font name (what Sketch stores) stands for: the
+/// installed or embedded font's own family when one matches the name (a variable font's
 /// `OpenSansRoman-Bold` is "Open Sans"), else a family guessed from the name.
-fn font_decls(doc: &Document, run: &TextRun, r: &mut Rule) {
-    let ps_name = run.font_name.as_str();
-    let face = resolve_font(Some(&document_fonts(doc)), ps_name);
-    let family = if face.exact {
-        face.family
-    } else {
+pub(crate) fn font_face(doc: &Document, ps_name: &str) -> FontFace {
+    let mut face = resolve_font(Some(&document_fonts(doc)), ps_name);
+    if !face.exact {
         let base = ps_name.split('-').next().unwrap_or(ps_name);
         let mut candidates = family_candidates(base);
-        candidates.swap_remove(if candidates.len() > 1 { 1 } else { 0 })
+        face.family = candidates.swap_remove(if candidates.len() > 1 { 1 } else { 0 });
+    }
+    face
+}
+
+/// Replaces the PostScript names that [`TextInfo::to_json`] reports as `fontFamily`, on the
+/// text and on each of its runs, with the family they stand for, as CSS uses. The name Sketch
+/// stores is kept as `fontName` where it differs.
+pub(crate) fn resolve_font_families(doc: &Document, text: &mut Value) {
+    let resolve = |v: &mut Value| {
+        let Some(ps_name) = v.get("fontFamily").and_then(Value::as_str).map(str::to_string) else {
+            return;
+        };
+        let face = font_face(doc, &ps_name);
+        if face.family != ps_name {
+            v["fontName"] = json!(ps_name);
+        }
+        v["fontFamily"] = json!(face.family);
+        if face.italic {
+            v["italic"] = json!(true);
+        }
     };
+    resolve(text);
+    if let Some(runs) = text.get_mut("runs").and_then(Value::as_array_mut) {
+        runs.iter_mut().for_each(resolve);
+    }
+}
+
+/// The font families the document's text uses (text layers on pages, in library symbols and
+/// in text styles), most used first: each with its weights, whether any text is italic, the
+/// PostScript names Sketch stores, how many text runs use it, and whether every one of those
+/// fonts is installed or embedded where the server runs.
+pub(crate) fn used_fonts(doc: &Document) -> Vec<Value> {
+    struct Family {
+        weights: std::collections::BTreeSet<u16>,
+        names: std::collections::BTreeSet<String>,
+        italic: bool,
+        uses: usize,
+        available: bool,
+    }
+    // Uses per (PostScript name, weight set on a variable font's axis).
+    let mut runs: BTreeMap<(String, Option<u16>), usize> = BTreeMap::new();
+    let mut add = |info: &TextInfo| {
+        for r in &info.runs {
+            *runs.entry((r.font_name.clone(), r.weight)).or_default() += 1;
+        }
+    };
+    let foreign = doc
+        .foreign_masters
+        .iter()
+        .flat_map(|f| std::iter::once(f.root).chain(doc.descendants(f.root)));
+    for i in doc.page_nodes().chain(foreign) {
+        let node = doc.node(i);
+        if node.class() == "text" {
+            add(&TextInfo::parse(
+                &node.layer.attributed_string,
+                &style::parse_raw(&node.layer.style),
+            ));
+        }
+    }
+    for s in doc.tokens.styles.iter().filter(|s| s.kind == StyleKind::Text) {
+        add(&TextInfo::parse(&None, &style::parse_raw(&s.style)));
+    }
+    let mut families: BTreeMap<String, Family> = BTreeMap::new();
+    for ((name, weight), uses) in runs {
+        let face = font_face(doc, &name);
+        let f = families.entry(face.family.clone()).or_insert(Family {
+            weights: Default::default(),
+            names: Default::default(),
+            italic: false,
+            uses: 0,
+            available: true,
+        });
+        f.weights.insert(weight.unwrap_or(face.weight));
+        f.names.insert(name);
+        f.italic |= face.italic;
+        f.uses += uses;
+        f.available &= face.exact;
+    }
+    let mut out: Vec<(usize, Value)> = families
+        .into_iter()
+        .map(|(family, f)| {
+            let mut v = json!({
+                "family": family,
+                "weights": f.weights,
+                "fontNames": f.names,
+                "uses": f.uses,
+                "available": f.available,
+            });
+            if f.italic {
+                v["italic"] = json!(true);
+            }
+            (f.uses, v)
+        })
+        .collect();
+    out.sort_by_key(|o| std::cmp::Reverse(o.0));
+    out.into_iter().map(|(_, v)| v).collect()
+}
+
+/// `font-family`, `font-weight` and `font-style` for a run, from [`font_face`].
+fn font_decls(doc: &Document, run: &TextRun, r: &mut Rule) {
+    let face = font_face(doc, &run.font_name);
+    let family = &face.family;
     r.set("font-family", format!("\"{family}\""));
     let weight = run.weight.unwrap_or(face.weight);
     if weight != 400 {
@@ -562,16 +675,24 @@ fn write_rule(out: &mut String, selector: &str, comment: &str, rule: &Rule) {
 
 /// CSS rules for a layer and its descendants down to `max_depth`, at most `max_nodes` rules.
 /// Instances are not expanded: their master's CSS comes from `getComponentSpec`.
-pub fn node_css(doc: &Document, idx: NodeIdx, max_depth: usize, max_nodes: usize) -> Value {
+/// CSS rules for `idx` and its descendants, in reading order. With `expand`, the layers
+/// inside symbol instances follow each instance, as the instance shows them: layers its
+/// overrides hide are left out, and layers they show lose `display: none`.
+pub fn node_css(doc: &Document, idx: NodeIdx, max_depth: usize, max_nodes: usize, expand: bool) -> Value {
     let mut css = String::new();
     let mut used: HashSet<String> = HashSet::new();
     let mut count = 0usize;
     let mut truncated = false;
-    let mut stack = vec![(idx, 0usize)];
-    while let Some((i, depth)) = stack.pop() {
+    let mut stack = vec![(ShownNode::root(idx), 0usize)];
+    while let Some((shown, depth)) = stack.pop() {
         if count >= max_nodes {
             truncated = true;
             break;
+        }
+        let i = shown.idx;
+        let inside_instance = shown.symbol_depth > 0;
+        if inside_instance && !shown.is_visible(doc) {
+            continue;
         }
         let node = doc.node(i);
         let mut class = css_name(node.name());
@@ -583,15 +704,23 @@ pub fn node_css(doc: &Document, idx: NodeIdx, max_depth: usize, max_nodes: usize
             class = format!("{class}-{n}");
         }
         let comment = format!("{} ({})", node.name(), node.id_str().unwrap_or(""));
-        write_rule(&mut css, &format!(".{class}"), &comment, &layer_rule(doc, i, i == idx));
+        let mut rule = layer_rule(doc, i, i == idx && !inside_instance);
+        if inside_instance {
+            rule.decls.retain(|(p, v)| !(p == "display" && v == "none"));
+        }
+        write_rule(&mut css, &format!(".{class}"), &comment, &rule);
         count += 1;
-        if node.class() != "symbolInstance" && node.class() != "shapeGroup" {
+        let opens = match node.class() {
+            "shapeGroup" => false,
+            "symbolInstance" => expand,
+            _ => true,
+        };
+        if opens {
+            // The topmost layer comes first in a stack and in reading order, so it is pushed last.
+            let kids = shown.children(doc, expand);
             if depth < max_depth {
-                // The topmost layer comes first in a stack and in reading order.
-                for &c in &node.children {
-                    stack.push((c, depth + 1));
-                }
-            } else if !node.children.is_empty() {
+                stack.extend(kids.into_iter().rev().map(|c| (c, depth + 1)));
+            } else if !kids.is_empty() {
                 truncated = true;
             }
         }
@@ -605,6 +734,22 @@ pub fn tokens_css(doc: &Document, name_contains: Option<&str>) -> String {
     let query = name_contains.map(str::to_lowercase);
     let wanted = |name: &str| query.as_deref().is_none_or(|q| name.to_lowercase().contains(q));
     let mut css = String::new();
+    let fonts: Vec<String> = used_fonts(doc)
+        .iter()
+        .filter(|f| wanted(f["family"].as_str().unwrap_or("")))
+        .map(|f| {
+            let weights: Vec<String> = f["weights"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(ToString::to_string)
+                .collect();
+            format!("{} {}", f["family"].as_str().unwrap_or(""), weights.join(", "))
+        })
+        .collect();
+    if !fonts.is_empty() {
+        let _ = writeln!(css, "/* Fonts used: {} */", fonts.join("; "));
+    }
     let swatches: Vec<_> = doc.tokens.swatches.iter().filter(|s| wanted(&s.name)).collect();
     if !swatches.is_empty() {
         css.push_str(":root {\n");
@@ -678,7 +823,13 @@ fn master_rules(doc: &Document, master: NodeIdx, max_depth: usize) -> BTreeMap<S
 }
 
 /// The masters of the variant set that `symbol_id` belongs to, or of the set named `name`.
-fn variant_set(doc: &Document, symbol_id: Option<&str>, name: Option<&str>) -> Result<(String, Vec<NodeIdx>), String> {
+/// The variant set a symbolID or name belongs to, with its masters. A symbol outside any
+/// variant set is a set of its own (`false` as the third value).
+fn variant_set(
+    doc: &Document,
+    symbol_id: Option<&str>,
+    name: Option<&str>,
+) -> Result<(String, Vec<NodeIdx>, bool), String> {
     let set_of = |m: NodeIdx| -> Option<String> {
         doc.foreign_masters
             .iter()
@@ -701,27 +852,35 @@ fn variant_set(doc: &Document, symbol_id: Option<&str>, name: Option<&str>) -> R
             let master = doc
                 .master_for_symbol(id)
                 .ok_or_else(|| format!("No symbol master with symbolID {id}."))?;
-            set_of(master).ok_or_else(|| format!("{} is not part of a variant set.", doc.node(master).name()))?
+            match set_of(master) {
+                Some(set) => set,
+                None => return Ok((doc.node(master).name().to_string(), vec![master], false)),
+            }
         }
         (None, Some(n)) => n.to_string(),
         (None, None) => return Err("Give a symbolID or a variant set name.".into()),
     };
     let masters: Vec<NodeIdx> = all
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|&m| set_of(m).as_deref() == Some(set.as_str()))
         .collect();
     if masters.is_empty() {
+        if let Some(&m) = all.iter().find(|&&m| doc.node(m).name() == set) {
+            return Ok((set, vec![m], false));
+        }
         return Err(format!(
-            "No variant set named {set}. getSymbolMasters lists variants with their set."
+            "No variant set or symbol named {set}. getSymbolMasters lists symbols and the variant set of each variant."
         ));
     }
-    Ok((set, masters))
+    Ok((set, masters, true))
 }
 
 /// A variant set as a component spec: its properties and values, the CSS every variant
-/// shares, and per variant only the CSS that differs, by layer path.
+/// shares, and per variant only the CSS that differs, by layer path. A symbol outside any
+/// variant set is a component with one variant (`standalone`): all its CSS is `shared`.
 pub fn component_spec(doc: &Document, symbol_id: Option<&str>, name: Option<&str>, max_depth: usize) -> QueryResult {
-    let (set, masters) = variant_set(doc, symbol_id, name)?;
+    let (set, masters, is_set) = variant_set(doc, symbol_id, name)?;
     let rules: Vec<_> = masters.iter().map(|&m| master_rules(doc, m, max_depth)).collect();
 
     // Shared: declarations present with the same value in every variant.
@@ -784,6 +943,9 @@ pub fn component_spec(doc: &Document, symbol_id: Option<&str>, name: Option<&str
         })
         .collect();
     let mut v = json!({"set": set, "properties": properties, "shared": base, "variants": variants});
+    if !is_set {
+        v["standalone"] = json!(true);
+    }
     if let Some(lib) = doc
         .foreign_masters
         .iter()

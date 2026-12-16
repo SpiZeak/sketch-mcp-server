@@ -21,7 +21,7 @@ pub fn symbol_masters(doc: &Document, limit: usize, offset: usize) -> Value {
                 "id": id_value(doc, i),
                 "name": node.name(),
                 "symbolID": node.layer.symbol_id.clone().unwrap_or_default(),
-                "layers": node.children.iter().map(|&c| id_value(doc, c)).collect::<Vec<_>>(),
+                "layers": node.children.iter().rev().map(|&c| id_value(doc, c)).collect::<Vec<_>>(),
             });
             if let Some(f) = doc.foreign_masters.iter().find(|f| f.root == i) {
                 v["library"] = json!(f.library.clone().unwrap_or_else(|| "unknown".into()));

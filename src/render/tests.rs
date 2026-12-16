@@ -368,7 +368,7 @@ fn frames_clip_unless_clip_content_is_off() {
         assert_eq!(s.contains("clip-path"), clips == Some(true), "{id}: {s}");
         let info = crate::analysis::node_info(&d, d.find(id).unwrap());
         assert_eq!(info.get("clipsContent").and_then(Value::as_bool), clips, "{id}");
-        let css = crate::analysis::node_css(&d, d.find(id).unwrap(), 0, 10);
+        let css = crate::analysis::node_css(&d, d.find(id).unwrap(), 0, 10, false);
         let css = css["css"].as_str().unwrap();
         assert_eq!(css.contains("overflow: hidden"), clips == Some(true), "{id}: {css}");
     }
@@ -606,5 +606,133 @@ fn stack_children_stay_within_their_maximum_size() {
     assert!(
         s.contains(r#"<g transform="translate(60 0)">"#),
         "the square follows the capped text: {s}"
+    );
+}
+
+#[test]
+fn regions_cut_the_render() {
+    let d = doc();
+    let opts = RenderOptions {
+        format: Format::Png,
+        scale: 1.0,
+        max_size: 1000,
+    };
+    let extras = RenderExtras {
+        region: Some(Frame {
+            x: 10.0,
+            y: 20.0,
+            width: 50.0,
+            height: 500.0,
+        }),
+        ..Default::default()
+    };
+    let r = render_with(&d, d.find("A").unwrap(), &opts, &extras).unwrap();
+    // Cut to the artboard's 200 x 100.
+    assert_eq!((r.width, r.height), (50.0, 80.0));
+    let png = r.png.unwrap();
+    assert_eq!((png.width, png.height), (50, 80));
+    assert!(r.svg.contains(r#"viewBox="10 20 50 80""#), "{}", r.svg);
+    let outside = RenderExtras {
+        region: Some(Frame {
+            x: 500.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        }),
+        ..Default::default()
+    };
+    let err = render_with(&d, d.find("A").unwrap(), &opts, &outside).err().unwrap();
+    assert!(err.contains("outside"), "{err}");
+}
+
+#[test]
+fn current_color_replaces_tint_filters() {
+    let d = load_config(&json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+        {"_class": "symbolMaster", "do_objectID": "Icon", "name": "Icon", "symbolID": "S", "groupBehavior": 2,
+         "frame": {"x": 0, "y": 0, "width": 24, "height": 24},
+         "style": {"fills": [{"isEnabled": true, "fillType": 0, "layeringType": 1, "color": {"red": 0, "green": 0, "blue": 1, "alpha": 1}}]},
+         "layers": [{"_class": "rectangle", "do_objectID": "R", "frame": {"x": 2, "y": 2, "width": 20, "height": 20},
+                     "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": {"red": 1, "alpha": 1}}],
+                               "borders": [{"isEnabled": true, "thickness": 1, "color": {"green": 1, "alpha": 1}}]}}]}
+    ]}]}}))
+    .unwrap();
+    let opts = RenderOptions {
+        format: Format::Svg,
+        scale: 1.0,
+        max_size: 100,
+    };
+    let plain = render(&d, d.find("Icon").unwrap(), &opts).unwrap().svg;
+    assert!(plain.contains("<feFlood"), "a tint is a filter by default: {plain}");
+    let extras = RenderExtras {
+        current_color: true,
+        ..Default::default()
+    };
+    let svg = render_with(&d, d.find("Icon").unwrap(), &opts, &extras).unwrap().svg;
+    assert!(!svg.contains("<feFlood"), "{svg}");
+    assert!(
+        svg.contains(r#"fill="currentColor""#) && svg.contains(r#"stroke="currentColor""#),
+        "{svg}"
+    );
+}
+
+#[test]
+fn alpha_masks_become_svg_masks() {
+    let d = load_config(&json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+        {"_class": "artboard", "do_objectID": "A", "frame": {"x": 0, "y": 0, "width": 100, "height": 100}, "layers": [
+            {"_class": "rectangle", "do_objectID": "M", "hasClippingMask": true, "clippingMaskMode": 1,
+             "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+             "style": {"fills": [{"isEnabled": true, "fillType": 1, "gradient": {"gradientType": 0, "from": "{0, 0.5}", "to": "{1, 0.5}",
+                 "stops": [{"position": 0, "color": {"red": 1, "green": 1, "blue": 1, "alpha": 1}},
+                           {"position": 1, "color": {"red": 1, "green": 1, "blue": 1, "alpha": 0}}]}}]}},
+            {"_class": "rectangle", "do_objectID": "R", "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+             "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": {"red": 1, "alpha": 1}}]}}
+        ]}
+    ]}]}}))
+    .unwrap();
+    let opts = RenderOptions {
+        format: Format::Png,
+        scale: 1.0,
+        max_size: 100,
+    };
+    let r = render(&d, d.find("A").unwrap(), &opts).unwrap();
+    assert!(
+        r.svg.contains(r#"mask-type="alpha""#) && r.svg.contains(r#"mask="url(#"#),
+        "{}",
+        r.svg
+    );
+    // The red square fades out from left to right.
+    let png = r.png.unwrap();
+    let pixmap = tiny_skia::Pixmap::decode_png(&png.data).unwrap();
+    let red = |x: u32| pixmap.pixel(x, 50).unwrap().demultiply().green();
+    assert!(red(5) < 60, "left is red");
+    assert!(red(95) > 200, "right is the white base");
+}
+
+#[test]
+fn instances_can_override_images() {
+    let d = load_config(&json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+        {"_class": "symbolMaster", "do_objectID": "M", "symbolID": "S", "frame": {"x": 0, "y": 0, "width": 10, "height": 10},
+         "layers": [{"_class": "bitmap", "do_objectID": "Img", "image": {"_ref": "images/master.png"},
+                     "frame": {"x": 0, "y": 0, "width": 10, "height": 10}}]},
+        {"_class": "symbolInstance", "do_objectID": "I", "symbolID": "S", "frame": {"x": 20, "y": 0, "width": 10, "height": 10},
+         "overrideValues": [{"overrideName": "Img_image",
+                             "value": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": "images/override.png"}}]}
+    ]}]}}))
+    .unwrap();
+    let opts = RenderOptions {
+        format: Format::Png,
+        scale: 1.0,
+        max_size: 100,
+    };
+    let r = render(&d, d.find("I").unwrap(), &opts).unwrap();
+    assert!(
+        r.warnings.iter().any(|w| w.contains("images/override.png")),
+        "{:?}",
+        r.warnings
+    );
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("images/master.png")),
+        "{:?}",
+        r.warnings
     );
 }
