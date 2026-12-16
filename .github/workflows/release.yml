@@ -95,6 +95,44 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --verify-tag --generate-notes
+      # The download guide goes above the generated notes; keep its table in step with the build matrix.
+      - run: |
+          notes=$(cat <<'EOF'
+          ## Download
+
+          Pick the file for your computer. Each has a `.sha256` checksum next to it.
+
+          | Computer | File |
+          |---|---|
+          | Mac with Apple silicon (M1 or newer) | [sketch-mcp-server-aarch64-apple-darwin](@BASE@/sketch-mcp-server-aarch64-apple-darwin) |
+          | Mac with an Intel processor | [sketch-mcp-server-x86_64-apple-darwin](@BASE@/sketch-mcp-server-x86_64-apple-darwin) |
+          | Linux, x86_64 | [sketch-mcp-server-x86_64-unknown-linux-musl](@BASE@/sketch-mcp-server-x86_64-unknown-linux-musl) |
+          | Linux, arm64 | [sketch-mcp-server-aarch64-unknown-linux-musl](@BASE@/sketch-mcp-server-aarch64-unknown-linux-musl) |
+          | Windows, x86_64 | [sketch-mcp-server-x86_64-pc-windows-msvc.exe](@BASE@/sketch-mcp-server-x86_64-pc-windows-msvc.exe) |
+
+          Not sure which? On a Mac, Apple menu > About This Mac shows "Chip: Apple M…" for Apple silicon or "Processor: … Intel" for Intel. On Linux, `uname -m` prints `x86_64` or `aarch64`.
+
+          ### Set up on macOS and Linux
+
+          ```bash
+          mkdir -p ~/.local/bin
+          # Use your file from the table:
+          curl -fL -o ~/.local/bin/sketch-mcp-server @BASE@/sketch-mcp-server-aarch64-apple-darwin
+          chmod +x ~/.local/bin/sketch-mcp-server
+          claude mcp add -s user sketch -- ~/.local/bin/sketch-mcp-server
+          ```
+
+          The macOS binaries are not notarized. Downloading with `curl` avoids Gatekeeper's quarantine; after a browser download, run `xattr -d com.apple.quarantine sketch-mcp-server` once.
+
+          ### Set up on Windows
+
+          Save the `.exe` anywhere and give its full path: `claude mcp add -s user sketch -- C:\path\to\sketch-mcp-server-x86_64-pc-windows-msvc.exe`.
+
+          See the [README](@REPO@#readme) for other MCP clients.
+          EOF
+          )
+          notes=${notes//@BASE@/$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME}
+          notes=${notes//@REPO@/$GITHUB_SERVER_URL/$GITHUB_REPOSITORY}
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes "$notes"
         env:
           GH_TOKEN: ${{ github.token }}
