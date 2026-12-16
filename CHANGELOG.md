@@ -1,5 +1,23 @@
 # Changelog
 
+# 2.1.4 (2026-12-16)
+
+
+### Bug Fixes
+
+* Renders list inner shadows and text set on a path among their `warnings`. Neither is rendered (text on a path is drawn as ordinary text), but both used to be dropped without a word.
+
+
+### Documentation
+
+* The README explains why to use the server rather than letting an AI read a file directly, adds example prompts and a troubleshooting section, adds the server to Claude Code at user scope (`-s user`), and lists every rendering limitation. `--help` lists `SKETCH_MCP_FONT_DIRS`.
+
+
+### Build
+
+* Release notes start with a table of which file is for which computer, with setup steps for macOS, Linux and Windows.
+
+
 # 2.1.3 (2026-12-16)
 
 
