@@ -338,6 +338,43 @@ fn png_render_respects_max_size() {
 }
 
 #[test]
+fn frames_clip_unless_clip_content_is_off() {
+    // A frame with an image larger than itself, as Sketch saves a cropped photo.
+    let container = |id: &str, behavior: i64, clipping: Option<i64>| {
+        let mut c = json!({"_class": "group", "do_objectID": id, "groupBehavior": behavior,
+            "frame": {"x": 0, "y": 0, "width": 100, "height": 50}, "layers": [
+                {"_class": "rectangle", "do_objectID": format!("{id}-R"),
+                 "frame": {"x": -20, "y": -10, "width": 140, "height": 80},
+                 "style": {"fills": [{"isEnabled": true, "fillType": 0, "color": {"red": 1, "alpha": 1}}]}}]});
+        if let Some(v) = clipping {
+            c["clippingBehavior"] = json!(v);
+        }
+        c
+    };
+    let d = load_config(
+        &json!({"document": {"pages": [{"_class": "page", "do_objectID": "P", "layers": [
+        container("Default", 1, Some(0)), container("Unset", 1, None),
+        container("Clip", 1, Some(1)), container("NoClip", 1, Some(2)), container("Group", 0, Some(0))]}]}}),
+    )
+    .unwrap();
+    for (id, clips) in [
+        ("Default", Some(true)),
+        ("Unset", Some(true)),
+        ("Clip", Some(true)),
+        ("NoClip", Some(false)),
+        ("Group", None),
+    ] {
+        let s = svg(&d, id);
+        assert_eq!(s.contains("clip-path"), clips == Some(true), "{id}: {s}");
+        let info = crate::analysis::node_info(&d, d.find(id).unwrap());
+        assert_eq!(info.get("clipsContent").and_then(Value::as_bool), clips, "{id}");
+        let css = crate::analysis::node_css(&d, d.find(id).unwrap(), 0, 10);
+        let css = css["css"].as_str().unwrap();
+        assert_eq!(css.contains("overflow: hidden"), clips == Some(true), "{id}: {css}");
+    }
+}
+
+#[test]
 fn unsupported_effects_are_reported() {
     let d = load_config(&json!({"document": {"pages": [
         {"_class": "page", "do_objectID": "P", "layers": [

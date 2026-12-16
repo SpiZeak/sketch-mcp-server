@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::sketch::document::{Document, NodeIdx};
 
 pub use css::{component_spec, css_name, node_css, tokens_css};
+pub use layout::clips_content;
 pub use node::{background_color, corner_radii, multiple_node_info, node_info, node_position, node_style};
 pub use structure::{DocumentStructureOptions, document_structure, page_structure};
 pub use summary::{GroupBy, nodes_summary};

@@ -24,6 +24,24 @@ pub fn container_kind(layer: &Layer, class: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether a container clips its content, as Sketch draws it. `clippingBehavior` 1 clips and
+/// 2 does not; with 0 (Sketch's default) or none, artboards, symbol masters and frames clip,
+/// and groups, graphics, variant sets and sections do not.
+pub fn clips_content(layer: &Layer, class: &str) -> bool {
+    match layer.clipping_behavior {
+        Some(1) => true,
+        Some(2) => false,
+        _ => matches!(class, "artboard" | "symbolMaster") || container_kind(layer, class) == Some("frame"),
+    }
+}
+
+/// [`clips_content`] where it tells something: for frames, and wherever `clippingBehavior`
+/// says so explicitly. `getNodeInfo` reports it, and CSS turns `true` into `overflow: hidden`.
+pub fn reported_clipping(layer: &Layer, class: &str) -> Option<bool> {
+    let frame = container_kind(layer, class) == Some("frame");
+    (frame || matches!(layer.clipping_behavior, Some(1 | 2))).then(|| clips_content(layer, class))
+}
+
 /// The kind when it tells more than the type: frames, graphics, variant sets and sections.
 pub fn distinct_kind(doc: &Document, idx: NodeIdx) -> Option<&'static str> {
     let node = doc.node(idx);
@@ -103,9 +121,7 @@ pub fn layout_fields(doc: &Document, idx: NodeIdx, out: &mut Value) {
         }
         out["layoutItem"] = Value::Object(v);
     }
-    match layer.clipping_behavior {
-        Some(1) => out["clipsContent"] = json!(true),
-        Some(2) => out["clipsContent"] = json!(false),
-        _ => {}
+    if let Some(clips) = reported_clipping(layer, node.class()) {
+        out["clipsContent"] = json!(clips);
     }
 }

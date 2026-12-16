@@ -271,7 +271,7 @@ pub fn layer_rule(doc: &Document, idx: NodeIdx, root: bool) -> Rule {
     if pad.iter().any(|p| *p != 0.0) {
         r.set("padding", pad.map(px).join(" "));
     }
-    if layer.clipping_behavior == Some(1) {
+    if super::layout::reported_clipping(layer, class) == Some(true) {
         r.set("overflow", "hidden");
     }
 

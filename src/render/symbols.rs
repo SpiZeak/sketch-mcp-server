@@ -182,7 +182,7 @@ impl Ctx<'_> {
         } else {
             Style::default()
         };
-        let clip = super::clips_content(&master_node.layer, true);
+        let clip = analysis::clips_content(&master_node.layer, master_node.class());
         self.emit_frame(&master_style, f, &kids, clip, &mut body);
         // The instance's tint replaces the master's. An enclosing instance's override wins,
         // then the instance's own override (Sketch keys it by the instance's own id), then

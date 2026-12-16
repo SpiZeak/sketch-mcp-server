@@ -263,16 +263,6 @@ fn is_frame(layer: &Layer, class: &str) -> bool {
     }
 }
 
-/// Whether a container clips its content: as `clippingBehavior` says (1 clips, 2 does not),
-/// else `default` for its kind (artboards and symbols clip, groups do not).
-fn clips_content(layer: &Layer, default: bool) -> bool {
-    match layer.clipping_behavior {
-        Some(1) => true,
-        Some(2) => false,
-        _ => default,
-    }
-}
-
 /// Applies `color:fill-N` and `color:border-N` overrides to a layer's style.
 fn apply_color_overrides(style: &mut Style, id: &str, ov: &Overrides) {
     for (prop, value) in ov.of_layer(id) {
@@ -482,12 +472,12 @@ impl Ctx<'_> {
                 } else {
                     &Style::default()
                 };
-                self.emit_frame(own, local, &kids, clips_content(layer, true), &mut body);
+                self.emit_frame(own, local, &kids, analysis::clips_content(layer, class), &mut body);
             }
             _ if is_frame(layer, class) => {
                 let mut kids = String::new();
                 self.emit_children(idx, (original.width, original.height), (w, h), ov, &mut kids);
-                self.emit_frame(&style, local, &kids, clips_content(layer, false), &mut body);
+                self.emit_frame(&style, local, &kids, analysis::clips_content(layer, class), &mut body);
             }
             "shapeGroup" => {
                 let (d, rule) = self.compound_path(idx, local);

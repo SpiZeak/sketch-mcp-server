@@ -231,6 +231,9 @@ The tools report this as follows:
 - **Layout:** `getNodeInfo` gives a stack's `layout` (`direction`, `gap`, `justify`, `align`,
   `padding`), a layer's `sizing` (`fixed`, `fit`, `fill` or `relative` per axis), `minSize`,
   `maxSize`, `layoutItem` and `clipsContent`.
+- **Clipping:** frames clip their content unless Clip Content is turned off
+  (`clippingBehavior` 2), as in Sketch. The renderer crops them, `getNodeInfo` reports
+  `clipsContent` for every frame, and `getNodeCss` gives frames that clip `overflow: hidden`.
 - **Design tokens:** colours name their colour variable (`"swatch": "Brand/Primary"`), layers
   name their shared layer or text style (`sharedStyle`), and `getDesignTokens` lists every
   swatch and shared style with its values, including those from libraries.
